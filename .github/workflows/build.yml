@@ -26,16 +26,30 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
             build-essential \
+            ccache \
             cmake \
             liblua5.3-dev \
             libprotobuf-dev \
+            ninja-build \
             protobuf-compiler
 
+      - name: Restore compiler cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ccache
+          key: ${{ runner.os }}-ccache-${{ hashFiles('CMakeLists.txt', 'proto/**', 'src/**', 'tool/**', 'extern/**') }}
+          restore-keys: |
+            ${{ runner.os }}-ccache-
+
       - name: Configure CMake
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
       - name: Build
-        run: cmake --build build --parallel
+        run: cmake --build build --parallel 3
 
       - name: Upload executable
         if: success()
