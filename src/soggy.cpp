@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cassert>
-#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
@@ -87,6 +86,7 @@
 #include "proto/SceneInitFinishRsp.pb.h"
 #include "proto/EnterSceneDoneReq.pb.h"
 #include "proto/EnterSceneDoneRsp.pb.h"
+#include "proto/EvtBeingHitNotify.pb.h"
 #include "proto/LifeStateChangeNotify.pb.h"
 #include "proto/PlayerSetPauseReq.pb.h"
 #include "proto/PlayerSetPauseRsp.pb.h"
@@ -343,7 +343,6 @@ struct YSPlayer {
 	std::unordered_map<int, YSRuntimeEntity> scene_entities;
 	int team_entity_id = 0;
 	std::unordered_set<int> loaded_groups;
-	std::chrono::steady_clock::time_point next_monster_damage_time{};
 
 	// persist data
 	//int uid = 0;
@@ -854,52 +853,6 @@ void send_avatar_life_state(YSConnection *conn, const YSAvatar *avatar, LifeStat
 	entity_notify.set_sourceentityid(source_entity_id);
 	entity_notify.set_dietype(die_type);
 	conn->send_packet(&entity_notify);
-}
-
-void try_apply_monster_damage(YSConnection *conn) {
-	YSAvatar *avatar = conn->player->get_current_avatar();
-	if (!avatar->alive) {
-		return;
-	}
-
-	const auto now = std::chrono::steady_clock::now();
-	if (now < conn->player->next_monster_damage_time) {
-		return;
-	}
-
-	const YSRuntimeEntity *attacker = NULL;
-	for (const auto &it : conn->player->scene_entities) {
-		const YSRuntimeEntity *entity = &it.second;
-		if (entity->entity_type != ProtEntityType::PROT_ENTITY_MONSTER || !entity->alive) {
-			continue;
-		}
-		if (distance(conn->player->current_location.pos, entity->pos) <= 12.0f) {
-			attacker = entity;
-			break;
-		}
-	}
-	if (attacker == NULL) {
-		return;
-	}
-
-	conn->player->next_monster_damage_time = now + std::chrono::milliseconds(1000);
-	const float damage = 50000.0f;
-	avatar->current_hp = std::max(0.0f, avatar->current_hp - damage);
-	send_avatar_fight_prop_update(conn, avatar);
-	soggy_log("monster %d hit avatar %d for %.0f damage; hp=%.0f", attacker->monster()->monster_id, avatar->avatar_id, damage, avatar->current_hp);
-
-	if (avatar->current_hp > 0.0f) {
-		return;
-	}
-
-	avatar->alive = false;
-	send_avatar_life_state(conn, avatar, LifeState::LIFE_DEAD, attacker->runtime_entity_id, PlayerDieType::PLAYER_DIE_KILL_BY_MONSTER);
-
-	WorldPlayerDieNotify die_notify;
-	die_notify.set_dietype(PlayerDieType::PLAYER_DIE_KILL_BY_MONSTER);
-	die_notify.set_murdererentityid(attacker->runtime_entity_id);
-	die_notify.set_monsterid(attacker->monster()->monster_id);
-	conn->send_packet(&die_notify);
 }
 
 void YSAvatar::make_scene_entity_info_proto(SceneEntityInfo *sceneentityinfo) const {
@@ -1481,11 +1434,49 @@ void handle_SceneEntityMoveReq(YSConnection *conn, const SceneEntityMoveReq *sce
 			conn->player->current_location.pos = pb_convert_vector(pos);
 			conn->player->current_location.rot = pb_convert_vector(&sceneentitymovereq->motioninfo().rot());
 			conn->player->current_location.motionstate = sceneentitymovereq->motioninfo().state();
-							conn->player->changed_position();
-				try_apply_monster_damage(conn);
-			}
+										conn->player->changed_position();
 		}
 	}
+}
+
+void handle_EvtBeingHitNotify(YSConnection *conn, const EvtBeingHitNotify *evtbeinghitnotify) {
+	YSAvatar *avatar = conn->player->get_current_avatar();
+	const AttackResult *attack_result = &evtbeinghitnotify->attackresult();
+	if (!avatar->alive || (attack_result->defenseid() != 0 && attack_result->defenseid() != avatar->avatar_entity_id)) {
+		return;
+	}
+
+	const auto attacker_it = conn->player->scene_entities.find(attack_result->attackerid());
+	if (attacker_it == conn->player->scene_entities.end()) {
+		return;
+	}
+	const YSRuntimeEntity *attacker = &attacker_it->second;
+	if (!attacker->alive || attacker->entity_type != ProtEntityType::PROT_ENTITY_MONSTER) {
+		return;
+	}
+
+	float damage = attack_result->damage();
+	if (!(damage > 0.0f)) {
+		damage = 20000.0f;
+	}
+	damage = std::min(damage, 50000.0f);
+	avatar->current_hp = std::max(0.0f, avatar->current_hp - damage);
+	send_avatar_fight_prop_update(conn, avatar);
+	soggy_log("monster %d hit avatar %d for %.0f damage; hp=%.0f", attacker->monster()->monster_id, avatar->avatar_id, damage, avatar->current_hp);
+
+	if (avatar->current_hp > 0.0f) {
+		return;
+	}
+
+	avatar->alive = false;
+	send_avatar_life_state(conn, avatar, LifeState::LIFE_DEAD, attacker->runtime_entity_id, PlayerDieType::PLAYER_DIE_KILL_BY_MONSTER);
+
+	WorldPlayerDieNotify die_notify;
+	die_notify.set_dietype(PlayerDieType::PLAYER_DIE_KILL_BY_MONSTER);
+	die_notify.set_murdererentityid(attacker->runtime_entity_id);
+	die_notify.set_monsterid(attacker->monster()->monster_id);
+	conn->send_packet(&die_notify);
+}
 
 void handle_SceneTransToPointReq(YSConnection *conn, const SceneTransToPointReq *scenetranstopointreq) {
 	const binoutput::ConfigScene *scene = &binoutput::scene_points.at(scenetranstopointreq->sceneid());
@@ -1639,7 +1630,6 @@ void handle_WorldPlayerReviveReq(YSConnection *conn, const WorldPlayerReviveReq 
 
 	avatar->alive = true;
 	avatar->current_hp = 123456.0f;
-	conn->player->next_monster_damage_time = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
 	send_avatar_fight_prop_update(conn, avatar);
 	send_avatar_life_state(conn, avatar, LifeState::LIFE_REVIVE, 0, PlayerDieType::PLAYER_DIE_NONE);
 
@@ -1923,8 +1913,9 @@ void game_server_main() {
 					HANDLE_RSP(EnterSceneDoneReq, EnterSceneDoneRsp)
 					HANDLE_RSP(PlayerSetPauseReq, PlayerSetPauseRsp)
 					HANDLE_RSP(SceneTransToPointReq, SceneTransToPointRsp)
-					HANDLE(SceneEntityMoveReq)
-					HANDLE_RSP(ChangeAvatarReq, ChangeAvatarRsp)
+						HANDLE(SceneEntityMoveReq)
+						HANDLE(EvtBeingHitNotify)
+						HANDLE_RSP(ChangeAvatarReq, ChangeAvatarRsp)
 						HANDLE_RSP(GetAllMailReq, GetAllMailRsp)
 						HANDLE_RSP(GetMailItemReq, GetMailItemRsp)
 						HANDLE_RSP(WorldPlayerReviveReq, WorldPlayerReviveRsp)
