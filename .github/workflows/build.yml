@@ -14,47 +14,40 @@ permissions:
 
 jobs:
   build:
-    name: Build on Ubuntu
-    runs-on: ubuntu-26.04
+    name: Build on Windows
+    runs-on: windows-latest
+    timeout-minutes: 60
 
     steps:
       - name: Check out source
         uses: actions/checkout@v7
 
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
-            build-essential \
-            ccache \
-            cmake \
-            liblua5.3-dev \
-            libprotobuf-dev \
-            ninja-build \
-            protobuf-compiler
-
-      - name: Restore compiler cache
-        uses: actions/cache@v6
+      - name: Set up MSYS2 MinGW64
+        uses: msys2/setup-msys2@v2
         with:
-          path: ~/.cache/ccache
-          key: ${{ runner.os }}-ccache-${{ hashFiles('CMakeLists.txt', 'proto/**', 'src/**', 'tool/**', 'extern/**') }}
-          restore-keys: |
-            ${{ runner.os }}-ccache-
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-toolchain
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-protobuf
+            mingw-w64-x86_64-lua
 
       - name: Configure CMake
+        shell: msys2 {0}
         run: |
           cmake -S . -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+            -DCMAKE_BUILD_TYPE=Release
 
       - name: Build
-        run: cmake --build build --parallel 3
+        shell: msys2 {0}
+        run: cmake --build build --parallel 2
 
       - name: Upload executable
         if: success()
         uses: actions/upload-artifact@v7
         with:
-          name: soggy-linux-x86_64
-          path: build/soggy
+          name: soggy-windows-x86_64
+          path: build/soggy.exe
           if-no-files-found: error
