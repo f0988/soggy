@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cassert>
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
@@ -13,6 +14,7 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <iostream>
 #include <thread>
@@ -48,6 +50,9 @@
 #include "proto/EquipParam.pb.h"
 #include "proto/GetAllMailReq.pb.h"
 #include "proto/GetAllMailRsp.pb.h"
+#include "proto/GetMailItemReq.pb.h"
+#include "proto/GetMailItemRsp.pb.h"
+#include "proto/MailChangeNotify.pb.h"
 #include "proto/GetPlayerTokenRsp.pb.h"
 #include "proto/GetShopReq.pb.h"
 #include "proto/GetShopRsp.pb.h"
@@ -56,6 +61,8 @@
 #include "proto/Reliquary.pb.h"
 #include "proto/Retcode.pb.h"
 #include "proto/AvatarDataNotify.pb.h"
+#include "proto/AvatarFightPropNotify.pb.h"
+#include "proto/AvatarLifeStateChangeNotify.pb.h"
 #include "proto/MotionState.pb.h"
 #include "proto/AvatarInfo.pb.h"
 #include "proto/GetPlayerTokenReq.pb.h"
@@ -64,6 +71,7 @@
 #include "proto/PlayerLoginReq.pb.h"
 #include "proto/PlayerEnterSceneNotify.pb.h"
 #include "proto/PlayerLoginRsp.pb.h"
+#include "proto/PlayerDieType.pb.h"
 #include "proto/PingReq.pb.h"
 #include "proto/PingRsp.pb.h"
 #include "proto/EnterSceneReadyReq.pb.h"
@@ -79,6 +87,7 @@
 #include "proto/SceneInitFinishRsp.pb.h"
 #include "proto/EnterSceneDoneReq.pb.h"
 #include "proto/EnterSceneDoneRsp.pb.h"
+#include "proto/LifeStateChangeNotify.pb.h"
 #include "proto/PlayerSetPauseReq.pb.h"
 #include "proto/PlayerSetPauseRsp.pb.h"
 #include "proto/EnterScenePeerNotify.pb.h"
@@ -94,13 +103,18 @@
 #include "proto/SceneEntityAppearNotify.pb.h"
 #include "proto/ScenePlayerLocationNotify.pb.h"
 #include "proto/PlayerStoreNotify.pb.h"
+#include "proto/StoreItemChangeNotify.pb.h"
 #include "proto/SceneReliquaryInfo.pb.h"
 #include "proto/SceneWeaponInfo.pb.h"
 #include "proto/ShopGoods.pb.h"
 #include "proto/StoreWeightLimitNotify.pb.h"
 #include "proto/SceneTransToPointReq.pb.h"
 #include "proto/SceneTransToPointRsp.pb.h"
+#include "proto/WorldPlayerDieNotify.pb.h"
+#include "proto/WorldPlayerReviveReq.pb.h"
+#include "proto/WorldPlayerReviveRsp.pb.h"
 #include "proto/SceneEntityMoveReq.pb.h"
+#include "proto/EntityFightPropUpdateNotify.pb.h"
 #include "proto/Vector.pb.h"
 #include "proto/WearEquipReq.pb.h"
 #include "proto/WearEquipRsp.pb.h"
@@ -266,6 +280,8 @@ struct YSAvatar {
 	YSPlayer *owning_player = NULL;
 	int avatar_entity_id = 0;
 	int weapon_entity_id = 0;
+	bool alive = true;
+	float current_hp = 123456.0f;
 
 	// persist data
 	int avatar_id = 0;
@@ -327,6 +343,7 @@ struct YSPlayer {
 	std::unordered_map<int, YSRuntimeEntity> scene_entities;
 	int team_entity_id = 0;
 	std::unordered_set<int> loaded_groups;
+	std::chrono::steady_clock::time_point next_monster_damage_time{};
 
 	// persist data
 	//int uid = 0;
@@ -337,6 +354,8 @@ struct YSPlayer {
 	std::vector<int> team_avatars;
 	int team_current_avatar_guid = 0;
 	std::unordered_map<int, YSPlayerItem> items;
+	int scoin = 1;
+	std::unordered_set<int> claimed_mail_ids;
 
 	// methods
 	YSAvatar *get_current_avatar();
@@ -451,7 +470,7 @@ void YSPlayer::fill_player_props(google::protobuf::Map<uint32_t, PropValue> *pro
 	pb_add_prop_pair(prop_map, PropType::PROP_PLAYER_LEVEL, 20); // adventure rank
 	pb_add_prop_pair(prop_map, PropType::PROP_PLAYER_EXP, 0); // adventure exp
 	pb_add_prop_pair(prop_map, PropType::PROP_PLAYER_HCOIN, 1); // primogem
-	pb_add_prop_pair(prop_map, PropType::PROP_PLAYER_SCOIN, 1); // mora
+	pb_add_prop_pair(prop_map, PropType::PROP_PLAYER_SCOIN, static_cast<uint32_t>(this->scoin)); // mora
 	pb_add_prop_pair(prop_map, PropType::PROP_IS_WORLD_ENTERABLE, 1);
 	pb_add_prop_pair(prop_map, PropType::PROP_IS_MP_MODE_AVAILABLE, 1);
 }
@@ -775,8 +794,9 @@ void YSAvatar::fill_avatar_props(google::protobuf::Map<uint32_t, PropValue> *pro
 
 void YSAvatar::fill_avatar_fight_props(google::protobuf::Map<uint32_t, float> *fight_prop_map) const {
 	// future: unhardcode this
-	fight_prop_map->insert({ FightPropType::FIGHT_PROP_BASE_HP, 123456.0f });
-	fight_prop_map->insert({ FightPropType::FIGHT_PROP_HP, 123456.0f });
+	const float max_hp = 123456.0f;
+	fight_prop_map->insert({ FightPropType::FIGHT_PROP_BASE_HP, max_hp });
+	fight_prop_map->insert({ FightPropType::FIGHT_PROP_HP, max_hp });
 	fight_prop_map->insert({ FightPropType::FIGHT_PROP_HP_PERCENT, 0.0f });
 	fight_prop_map->insert({ FightPropType::FIGHT_PROP_BASE_ATTACK, 123456.0f });
 	fight_prop_map->insert({ FightPropType::FIGHT_PROP_ATTACK, 123456.0f });
@@ -785,8 +805,8 @@ void YSAvatar::fill_avatar_fight_props(google::protobuf::Map<uint32_t, float> *f
 	fight_prop_map->insert({ FightPropType::FIGHT_PROP_DEFENSE, 123456.0f });
 	fight_prop_map->insert({ FightPropType::FIGHT_PROP_DEFENSE_PERCENT, 0.0f });
 	fight_prop_map->insert({ FightPropType::FIGHT_PROP_CHARGE_EFFICIENCY, 1.0f });
-	fight_prop_map->insert({ FightPropType::FIGHT_PROP_CUR_HP, 123456.0f });
-	fight_prop_map->insert({ FightPropType::FIGHT_PROP_MAX_HP, 123456.0f });
+	fight_prop_map->insert({ FightPropType::FIGHT_PROP_CUR_HP, this->current_hp });
+	fight_prop_map->insert({ FightPropType::FIGHT_PROP_MAX_HP, max_hp });
 	fight_prop_map->insert({ FightPropType::FIGHT_PROP_CUR_ATTACK, 123456.0f });
 	fight_prop_map->insert({ FightPropType::FIGHT_PROP_CUR_DEFENSE, 123456.0f });
 	fight_prop_map->insert({ FightPropType::FIGHT_PROP_CUR_SPEED, 0.0f });
@@ -806,6 +826,82 @@ void YSAvatar::fill_avatar_fight_props(google::protobuf::Map<uint32_t, float> *f
 	fight_prop_map->insert({ FightPropType::FIGHT_PROP_MAX_ROCK_ENERGY, 100.0f });
 }
 
+void send_avatar_fight_prop_update(YSConnection *conn, const YSAvatar *avatar) {
+	AvatarFightPropNotify avatar_notify;
+	avatar_notify.set_avatarguid(avatar->avatar_guid);
+	avatar_notify.mutable_fightpropmap()->insert({ FightPropType::FIGHT_PROP_CUR_HP, avatar->current_hp });
+	avatar_notify.mutable_fightpropmap()->insert({ FightPropType::FIGHT_PROP_MAX_HP, 123456.0f });
+	conn->send_packet(&avatar_notify);
+
+	EntityFightPropUpdateNotify entity_notify;
+	entity_notify.set_entityid(avatar->avatar_entity_id);
+	entity_notify.mutable_fightpropmap()->insert({ FightPropType::FIGHT_PROP_CUR_HP, avatar->current_hp });
+	entity_notify.mutable_fightpropmap()->insert({ FightPropType::FIGHT_PROP_MAX_HP, 123456.0f });
+	conn->send_packet(&entity_notify);
+}
+
+void send_avatar_life_state(YSConnection *conn, const YSAvatar *avatar, LifeState life_state, int source_entity_id, PlayerDieType die_type) {
+	AvatarLifeStateChangeNotify avatar_notify;
+	avatar_notify.set_avatarguid(avatar->avatar_guid);
+	avatar_notify.set_lifestate(life_state);
+	avatar_notify.set_sourceentityid(source_entity_id);
+	avatar_notify.set_dietype(die_type);
+	conn->send_packet(&avatar_notify);
+
+	LifeStateChangeNotify entity_notify;
+	entity_notify.set_entityid(avatar->avatar_entity_id);
+	entity_notify.set_lifestate(life_state);
+	entity_notify.set_sourceentityid(source_entity_id);
+	entity_notify.set_dietype(die_type);
+	conn->send_packet(&entity_notify);
+}
+
+void try_apply_monster_damage(YSConnection *conn) {
+	YSAvatar *avatar = conn->player->get_current_avatar();
+	if (!avatar->alive) {
+		return;
+	}
+
+	const auto now = std::chrono::steady_clock::now();
+	if (now < conn->player->next_monster_damage_time) {
+		return;
+	}
+
+	const YSRuntimeEntity *attacker = NULL;
+	for (const auto &it : conn->player->scene_entities) {
+		const YSRuntimeEntity *entity = &it.second;
+		if (entity->entity_type != ProtEntityType::PROT_ENTITY_MONSTER || !entity->alive) {
+			continue;
+		}
+		if (distance(conn->player->current_location.pos, entity->pos) <= 12.0f) {
+			attacker = entity;
+			break;
+		}
+	}
+	if (attacker == NULL) {
+		return;
+	}
+
+	conn->player->next_monster_damage_time = now + std::chrono::milliseconds(1000);
+	const float damage = 50000.0f;
+	avatar->current_hp = std::max(0.0f, avatar->current_hp - damage);
+	send_avatar_fight_prop_update(conn, avatar);
+	soggy_log("monster %d hit avatar %d for %.0f damage; hp=%.0f", attacker->monster()->monster_id, avatar->avatar_id, damage, avatar->current_hp);
+
+	if (avatar->current_hp > 0.0f) {
+		return;
+	}
+
+	avatar->alive = false;
+	send_avatar_life_state(conn, avatar, LifeState::LIFE_DEAD, attacker->runtime_entity_id, PlayerDieType::PLAYER_DIE_KILL_BY_MONSTER);
+
+	WorldPlayerDieNotify die_notify;
+	die_notify.set_dietype(PlayerDieType::PLAYER_DIE_KILL_BY_MONSTER);
+	die_notify.set_murdererentityid(attacker->runtime_entity_id);
+	die_notify.set_monsterid(attacker->monster()->monster_id);
+	conn->send_packet(&die_notify);
+}
+
 void YSAvatar::make_scene_entity_info_proto(SceneEntityInfo *sceneentityinfo) const {
 	//const exceloutput::AvatarData *excel_avatar = &exceloutput::avatar_datas.at(this->avatar_guid);
 	//const exceloutput::AvatarSkillDepotData *excel_avatar_skill_depot = &exceloutput::avatar_skill_depot_datas.at(this->skill_depot_id);
@@ -821,7 +917,7 @@ void YSAvatar::make_scene_entity_info_proto(SceneEntityInfo *sceneentityinfo) co
 	pb_make_vector(motioninfo->mutable_rot(), &this->owning_player->current_location.rot);
 	motioninfo->mutable_speed();
 	motioninfo->set_state(MotionState::MOTION_STANDBY);
-	sceneentityinfo->set_lifestate(LifeState::LIFE_ALIVE);
+	sceneentityinfo->set_lifestate(this->alive ? LifeState::LIFE_ALIVE : LifeState::LIFE_DEAD);
 	this->fill_avatar_props(sceneentityinfo->mutable_propmap());
 	this->fill_avatar_fight_props(sceneentityinfo->mutable_fightpropmap());
 	SceneAvatarInfo *sceneavatarinfo = sceneentityinfo->mutable_avatar();
@@ -1196,7 +1292,7 @@ void handle_PlayerLoginReq(YSConnection *conn, const PlayerLoginReq *playerlogin
 		AvatarInfo *avatarinfo = avatardatanotify.add_avatarlist();
 		avatarinfo->set_avatarid(player_avatar->avatar_id);
 		avatarinfo->set_guid(player_avatar->avatar_guid);
-		avatarinfo->set_lifestate(LifeState::LIFE_ALIVE);
+			avatarinfo->set_lifestate(player_avatar->alive ? LifeState::LIFE_ALIVE : LifeState::LIFE_DEAD);
 		avatarinfo->add_equipguidlist(weapon_guid);
 		player_avatar->fill_avatar_props(avatarinfo->mutable_propmap());
 		player_avatar->fill_avatar_fight_props(avatarinfo->mutable_fightpropmap());
@@ -1380,15 +1476,16 @@ void handle_SceneEntityMoveReq(YSConnection *conn, const SceneEntityMoveReq *sce
 	// in the future this would use the received entityId to determine whether to record movement.
 	// all scene entities would be despawned as soon as a transpoint is used, so the entity id in this packet would be invalid.
 	// for now, just ignore it if the scene isn't done loading.
-	if (conn->player->current_scene_load_state == SceneLoadState::DONE) {
-		if (sceneentitymovereq->entityid() == avatar_entity_id) {
+		if (conn->player->current_scene_load_state == SceneLoadState::DONE && conn->player->get_current_avatar()->alive) {
+			if (sceneentitymovereq->entityid() == avatar_entity_id) {
 			conn->player->current_location.pos = pb_convert_vector(pos);
 			conn->player->current_location.rot = pb_convert_vector(&sceneentitymovereq->motioninfo().rot());
 			conn->player->current_location.motionstate = sceneentitymovereq->motioninfo().state();
-			conn->player->changed_position();
+							conn->player->changed_position();
+				try_apply_monster_damage(conn);
+			}
 		}
 	}
-}
 
 void handle_SceneTransToPointReq(YSConnection *conn, const SceneTransToPointReq *scenetranstopointreq) {
 	const binoutput::ConfigScene *scene = &binoutput::scene_points.at(scenetranstopointreq->sceneid());
@@ -1475,9 +1572,7 @@ void handle_ChangeAvatarReq(YSConnection *conn, const ChangeAvatarReq *changeava
 	conn->send_packet(&changeavatarrsp);
 }
 
-void handle_GetAllMailReq(YSConnection *conn, const GetAllMailReq *getallmailreq) {
-	GetAllMailRsp getallmailrsp;
-	MailData *maildata = getallmailrsp.add_maillist();
+void fill_demo_mail(MailData *maildata, bool is_attachment_got) {
 	maildata->set_mailid(1);
 	EquipParam *item = maildata->add_itemlist();
 	item->set_itemid(202); // mora
@@ -1489,9 +1584,67 @@ void handle_GetAllMailReq(YSConnection *conn, const GetAllMailReq *getallmailreq
 	maildata->set_sendtime(1648800000); // apr 1, 2022
 	maildata->set_expiretime(0);
 	maildata->set_isread(true);
-	maildata->set_isattachmentgot(false);
+	maildata->set_isattachmentgot(is_attachment_got);
+}
+
+void handle_GetAllMailReq(YSConnection *conn, const GetAllMailReq *getallmailreq) {
+	GetAllMailRsp getallmailrsp;
+	fill_demo_mail(getallmailrsp.add_maillist(), conn->player->claimed_mail_ids.find(1) != conn->player->claimed_mail_ids.end());
 	getallmailrsp.set_retcode(Retcode::RET_SUCC);
 	conn->send_packet(&getallmailrsp);
+}
+
+void handle_GetMailItemReq(YSConnection *conn, const GetMailItemReq *getmailitemreq) {
+	GetMailItemRsp getmailitemrsp;
+	bool claimed_any = false;
+	for (uint32_t mail_id : getmailitemreq->mailidlist()) {
+		if (mail_id != 1 || conn->player->claimed_mail_ids.find(mail_id) != conn->player->claimed_mail_ids.end()) {
+			continue;
+		}
+
+		conn->player->claimed_mail_ids.insert(mail_id);
+		conn->player->scoin += 5;
+		getmailitemrsp.add_mailidlist(mail_id);
+		EquipParam *item = getmailitemrsp.add_itemlist();
+		item->set_itemid(202); // mora
+		item->set_itemnum(5);
+		claimed_any = true;
+	}
+
+	getmailitemrsp.set_retcode(claimed_any ? Retcode::RET_SUCC : Retcode::RET_MAIL_ITEM_NOT_GET);
+	conn->send_packet(&getmailitemrsp);
+	if (!claimed_any) {
+		return;
+	}
+
+	PlayerDataNotify playerdatanotify;
+	playerdatanotify.set_nickname(PLAYER_NAME);
+	playerdatanotify.set_servertime(0);
+	conn->player->fill_player_props(playerdatanotify.mutable_propmap());
+	conn->send_packet(&playerdatanotify);
+
+	MailChangeNotify mailchangenotify;
+	fill_demo_mail(mailchangenotify.add_maillist(), true);
+	conn->send_packet(&mailchangenotify);
+}
+
+void handle_WorldPlayerReviveReq(YSConnection *conn, const WorldPlayerReviveReq *worldplayerrevivereq) {
+	YSAvatar *avatar = conn->player->get_current_avatar();
+	WorldPlayerReviveRsp worldplayerreviversp;
+	if (avatar->alive) {
+		worldplayerreviversp.set_retcode(Retcode::RET_AVATAR_NOT_DEAD);
+		conn->send_packet(&worldplayerreviversp);
+		return;
+	}
+
+	avatar->alive = true;
+	avatar->current_hp = 123456.0f;
+	conn->player->next_monster_damage_time = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
+	send_avatar_fight_prop_update(conn, avatar);
+	send_avatar_life_state(conn, avatar, LifeState::LIFE_REVIVE, 0, PlayerDieType::PLAYER_DIE_NONE);
+
+	worldplayerreviversp.set_retcode(Retcode::RET_SUCC);
+	conn->send_packet(&worldplayerreviversp);
 }
 
 void handle_GetShopReq(YSConnection *conn, const GetShopReq *getshopreq) {
@@ -1772,8 +1925,10 @@ void game_server_main() {
 					HANDLE_RSP(SceneTransToPointReq, SceneTransToPointRsp)
 					HANDLE(SceneEntityMoveReq)
 					HANDLE_RSP(ChangeAvatarReq, ChangeAvatarRsp)
-					HANDLE_RSP(GetAllMailReq, GetAllMailRsp)
-					HANDLE_RSP(GetShopReq, GetShopRsp)
+						HANDLE_RSP(GetAllMailReq, GetAllMailRsp)
+						HANDLE_RSP(GetMailItemReq, GetMailItemRsp)
+						HANDLE_RSP(WorldPlayerReviveReq, WorldPlayerReviveRsp)
+						HANDLE_RSP(GetShopReq, GetShopRsp)
 					HANDLE_RSP(WearEquipReq, WearEquipRsp)
 					HANDLE_RSP(TakeoffEquipReq, TakeoffEquipRsp)
 					HANDLE_RSP(SetUpAvatarTeamReq, SetUpAvatarTeamRsp)
