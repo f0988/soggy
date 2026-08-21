@@ -1,11 +1,13 @@
 // binpack.cpp
 
 #include <cassert>
+#include <cstdint>
 #include <fstream>
 #include <iomanip>
 #include <iterator>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 const char *const cpp_template = R"(// generated file
