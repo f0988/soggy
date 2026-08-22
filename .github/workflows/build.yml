@@ -27,6 +27,7 @@ jobs:
         with:
           msystem: MINGW64
           update: true
+          cache: true
           install: >-
             mingw-w64-x86_64-toolchain
             mingw-w64-x86_64-cmake
@@ -34,16 +35,38 @@ jobs:
             mingw-w64-x86_64-protobuf
             mingw-w64-x86_64-abseil-cpp
             mingw-w64-x86_64-lua
+            mingw-w64-x86_64-ccache
+
+      - name: Cache compiler outputs
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ${{ runner.os }}-mingw64-ccache-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-mingw64-ccache-
 
       - name: Configure CMake
         shell: msys2 {0}
         run: |
+          export CCACHE_DIR="$PWD/.ccache"
+          ccache --zero-stats
           cmake -S . -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
       - name: Build
         shell: msys2 {0}
-        run: cmake --build build --parallel 2
+        run: |
+          export CCACHE_DIR="$PWD/.ccache"
+          cmake --build build --parallel 2
+
+      - name: Show compiler cache statistics
+        if: always()
+        shell: msys2 {0}
+        run: |
+          export CCACHE_DIR="$PWD/.ccache"
+          ccache --show-stats
 
       - name: Package executable and runtime DLLs
         if: success()
