@@ -11,7 +11,10 @@ if(NOT CMAKE_BUILD_TYPE)
 	set(CMAKE_BUILD_TYPE "Debug")
 endif()
 
-find_package(Protobuf REQUIRED)
+# Use Protobuf's package configuration so its Abseil and other transitive
+# dependencies are propagated through the imported target.
+set(protobuf_MODULE_COMPATIBLE TRUE)
+find_package(Protobuf CONFIG REQUIRED)
 find_package(Lua REQUIRED)
 find_package(Threads REQUIRED)
 
@@ -30,12 +33,12 @@ endif()
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/proto/proto")
 file(GLOB proto_srcs "${CMAKE_CURRENT_SOURCE_DIR}/proto/*.proto")
 target_include_directories(soggy_proto PUBLIC "${CMAKE_CURRENT_BINARY_DIR}/proto")
-target_include_directories(soggy_proto PUBLIC "${Protobuf_INCLUDE_DIRS}")
+# protobuf::libprotobuf supplies the Protobuf include directories transitively.
 foreach(f ${proto_srcs})
 	protobuf_generate_cpp(proto_src proto_header ${f} PROTOC_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/proto/proto")
 	target_sources(soggy_proto PRIVATE ${proto_src})
 endforeach()
-target_link_libraries(soggy_proto PUBLIC ${Protobuf_LIBRARY})
+target_link_libraries(soggy_proto PUBLIC protobuf::libprotobuf)
 
 # cmdids processor
 add_executable(soggy_cmdids_processor "tool/cmdids_processor.cpp")
