@@ -12,6 +12,8 @@
 #include <filesystem>
 #include <unordered_map>
 #include <regex>
+#include <memory>
+#include <utility>
 
 // rapidjson
 #define RAPIDJSON_HAS_STDSTRING 1
@@ -387,7 +389,31 @@ bool load_game_data() {
 	return error;
 }
 
+struct LuaStateDeleter {
+	void operator()(lua_State *L) const noexcept {
+		if (L != nullptr) {
+			lua_close(L);
+		}
+	}
+};
+
+using LuaStatePtr = std::unique_ptr<lua_State, LuaStateDeleter>;
+
+bool soglua_dofile(lua_State *L, const std::string &path) {
+	if (luaL_dofile(L, path.c_str()) == LUA_OK) {
+		return true;
+	}
+
+	const char *message = lua_tostring(L, -1);
+	soggy_log("error!!!: failed to execute %s: %s", path.c_str(), message != nullptr ? message : "unknown Lua error");
+	lua_pop(L, 1);
+	return false;
+}
+
 void soglua_get_float(lua_State *L, const char *key, float *num) {
+	if (!lua_istable(L, -1)) {
+		return;
+	}
 	if (lua_getfield(L, -1, key) == LUA_TNUMBER) {
 		*num = lua_tonumber(L, -1);
 	}
@@ -395,6 +421,9 @@ void soglua_get_float(lua_State *L, const char *key, float *num) {
 }
 
 void soglua_get_int(lua_State *L, const char *key, int *num) {
+	if (!lua_istable(L, -1)) {
+		return;
+	}
 	if (lua_getfield(L, -1, key) == LUA_TNUMBER) {
 		*num = lua_tointeger(L, -1);
 	}
@@ -402,6 +431,9 @@ void soglua_get_int(lua_State *L, const char *key, int *num) {
 }
 
 void soglua_get_bool(lua_State *L, const char *key, bool *num) {
+	if (!lua_istable(L, -1)) {
+		return;
+	}
 	if (lua_getfield(L, -1, key) == LUA_TBOOLEAN) {
 		*num = lua_toboolean(L, -1);
 	}
@@ -409,6 +441,9 @@ void soglua_get_bool(lua_State *L, const char *key, bool *num) {
 }
 
 void soglua_get_vec2f(lua_State *L, const char *key, Vec2f *vec) {
+	if (!lua_istable(L, -1)) {
+		return;
+	}
 	lua_pushstring(L, key);
 	if (lua_gettable(L, -2) == LUA_TTABLE) {
 		soglua_get_float(L, "x", &vec->x);
@@ -418,6 +453,9 @@ void soglua_get_vec2f(lua_State *L, const char *key, Vec2f *vec) {
 }
 
 void soglua_get_vec3f(lua_State *L, const char *key, Vec3f *vec) {
+	if (!lua_istable(L, -1)) {
+		return;
+	}
 	lua_pushstring(L, key);
 	if (lua_gettable(L, -2) == LUA_TTABLE) {
 		soglua_get_float(L, "x", &vec->x);
@@ -428,6 +466,9 @@ void soglua_get_vec3f(lua_State *L, const char *key, Vec3f *vec) {
 }
 
 void soglua_set_int(lua_State *L, const char *key, lua_Integer i) {
+	if (!lua_istable(L, -1)) {
+		return;
+	}
 	lua_pushinteger(L, i);
 	lua_setfield(L, -2, key);
 }
@@ -440,27 +481,43 @@ bool load_scene_script_data(int sceneid) {
 
 	soggy_log("read scene script data for sceneid %d", sceneid);
 
-	// lua init
-	lua_State *L = luaL_newstate();
+		// lua init
+	LuaStatePtr state(luaL_newstate());
+	if (!state) {
+		soggy_log("error!!!: failed to create Lua state while loading scene %d", sceneid);
+		return false;
+	}
+	lua_State *L = state.get();
 	luaL_openlibs(L);
 
 	// add ./resources/lua to require path
-	lua_getglobal(L, "package");
+	if (lua_getglobal(L, "package") != LUA_TTABLE) {
+		soggy_log("error!!!: Lua package table is unavailable while loading scene %d", sceneid);
+		lua_pop(L, 1);
+		return false;
+	}
 	lua_getfield(L, -1, "path");
-	std::string path(lua_tostring(L, -1));
+	const char *default_path = lua_tostring(L, -1);
+	std::string path = default_path != nullptr ? default_path : "";
 	path += ";./resources/lua/?.lua";
 	lua_pop(L, 1);
 	lua_pushstring(L, path.c_str());
 	lua_setfield(L, -2, "path");
 	lua_pop(L, 1);
 
-	if (luaL_dofile(L, "resources/lua/Config/DefineCommon.lua") != LUA_OK) {
-		soggy_log("error!!!: resources/lua/Config/DefineCommon.lua does not exist");
+	if (!soglua_dofile(L, "resources/lua/Config/DefineCommon.lua")) {
 		return false;
 	}
 
 	// hack? the enum for GadgetState in the luas is completely wrong??
-	assert(lua_getglobal(L, "GadgetState") == LUA_TTABLE);
+	if (lua_getglobal(L, "GadgetState") != LUA_TTABLE) {
+		soggy_log("warn: Lua global GadgetState is missing for scene %d; using the built-in enum values", sceneid);
+		lua_pop(L, 1);
+		lua_newtable(L);
+		lua_setglobal(L, "GadgetState");
+		lua_getglobal(L, "GadgetState");
+	}
+
 	soglua_set_int(L, "Default", GadgetState::GADGET_STATE_Default);
 	soglua_set_int(L, "ChestLocked", GadgetState::GADGET_STATE_ChestLocked);
 	soglua_set_int(L, "GearStart", GadgetState::GADGET_STATE_GearStart);
@@ -471,14 +528,15 @@ bool load_scene_script_data(int sceneid) {
 	soglua_set_int(L, "CrystalDrain", GadgetState::GADGET_STATE_CrystalDrain);
 	lua_pop(L, 1);
 
-	{
-		std::string scene_lua_path = "resources/lua/Scene/" + std::to_string(sceneid) + "/scene" + std::to_string(sceneid) + ".lua";
-		if (luaL_dofile(L, scene_lua_path.c_str()) != LUA_OK) {
-			soggy_log("error!!!: %s does not exist", scene_lua_path.c_str());
-			return false;
+			{
+			std::string scene_lua_path = "resources/lua/Scene/" + std::to_string(sceneid) + "/scene" + std::to_string(sceneid) + ".lua";
+			if (!soglua_dofile(L, scene_lua_path)) {
+				return false;
+			}
 		}
-	}
-	luares::SceneConfig *scene_config = &luares::scene_configs[sceneid];
+
+	luares::SceneConfig scene_data;
+	luares::SceneConfig *scene_config = &scene_data;
 
 	// scene_config
 	if (lua_getglobal(L, "scene_config") == LUA_TTABLE) {
@@ -492,13 +550,19 @@ bool load_scene_script_data(int sceneid) {
 	std::vector<int> block_ids;
 	if (lua_getglobal(L, "blocks") == LUA_TTABLE) {
 		lua_pushnil(L);
-		while (lua_next(L, -2)) { // key=-2, value=-1
-			int block_id = lua_tointeger(L, -1);
-			block_ids.push_back(block_id);
-			luares::SceneBlock *block = &scene_config->blocks[block_id];
-			block->id = block_id;
-			lua_pop(L, 1);
-		}
+					while (lua_next(L, -2)) { // key=-2, value=-1
+				if (lua_type(L, -1) != LUA_TNUMBER) {
+					soggy_log("warn: scene %d has a non-numeric block id; skipping it", sceneid);
+					lua_pop(L, 1);
+					continue;
+				}
+				int block_id = lua_tointeger(L, -1);
+				block_ids.push_back(block_id);
+				luares::SceneBlock *block = &scene_config->blocks[block_id];
+				block->id = block_id;
+				lua_pop(L, 1);
+			}
+
 	}
 	lua_pop(L, 1);
 
@@ -506,13 +570,24 @@ bool load_scene_script_data(int sceneid) {
 	if (lua_getglobal(L, "block_rects") == LUA_TTABLE) {
 		lua_pushnil(L);
 		int i = 0;
-		while (lua_next(L, -2)) { // key=-2, value=-1
-			int block_id = block_ids[i++];
-			luares::SceneBlock *block = &scene_config->blocks[block_id];
-			soglua_get_vec2f(L, "min", &block->min);
-			soglua_get_vec2f(L, "max", &block->max);
-			lua_pop(L, 1);
-		}
+					while (lua_next(L, -2)) { // key=-2, value=-1
+				if (i >= static_cast<int>(block_ids.size())) {
+					soggy_log("warn: scene %d has more block rectangles than block ids; skipping the rest", sceneid);
+					lua_pop(L, 1);
+					break;
+				}
+				if (!lua_istable(L, -1)) {
+					soggy_log("warn: scene %d has a non-table block rectangle; skipping it", sceneid);
+					lua_pop(L, 1);
+					continue;
+				}
+				int block_id = block_ids[i++];
+				luares::SceneBlock *block = &scene_config->blocks[block_id];
+				soglua_get_vec2f(L, "min", &block->min);
+				soglua_get_vec2f(L, "max", &block->max);
+				lua_pop(L, 1);
+			}
+
 	}
 	lua_pop(L, 1);
 
@@ -521,19 +596,29 @@ bool load_scene_script_data(int sceneid) {
 		int block_id = it.first;
 		luares::SceneBlock *block = &it.second;
 
-		{
+					{
+			// Each block script is expected to define its own groups table.
+			// Clear the previous script's global to avoid parsing stale data.
+			lua_pushnil(L);
+			lua_setglobal(L, "groups");
 			std::string block_lua_path = "resources/lua/Scene/" + std::to_string(sceneid) + "/scene" + std::to_string(sceneid) + "_block" + std::to_string(block_id) + ".lua";
-			if (luaL_dofile(L, block_lua_path.c_str()) != LUA_OK) {
-				soggy_log("error!!!: %s does not exist", block_lua_path.c_str());
-				return false;
+
+				if (!soglua_dofile(L, block_lua_path)) {
+					return false;
+				}
 			}
-		}
 
 		if (lua_getglobal(L, "groups") == LUA_TTABLE) {
 			lua_pushnil(L);
-			while (lua_next(L, -2)) { // key=-2, value=-1
+						while (lua_next(L, -2)) { // key=-2, value=-1
+				if (!lua_istable(L, -1)) {
+					soggy_log("warn: scene %d block %d has a non-table group; skipping it", sceneid, block_id);
+					lua_pop(L, 1);
+					continue;
+				}
 				int group_id = 0;
 				soglua_get_int(L, "id", &group_id);
+
 				luares::SceneGroup *group = &block->groups[group_id];
 				group->id = group_id;
 
@@ -551,9 +636,16 @@ bool load_scene_script_data(int sceneid) {
 			luares::SceneGroup *group = &it.second;
 
 			{
+				// Group scripts may omit one or more entity tables. Do not reuse
+				// tables left behind by the previous group script.
+				lua_pushnil(L);
+				lua_setglobal(L, "gadgets");
+				lua_pushnil(L);
+				lua_setglobal(L, "monsters");
+				lua_pushnil(L);
+				lua_setglobal(L, "npcs");
 				std::string group_lua_path = "resources/lua/Scene/" + std::to_string(sceneid) + "/scene" + std::to_string(sceneid) + "_group" + std::to_string(group_id) + ".lua";
-				if (luaL_dofile(L, group_lua_path.c_str()) != LUA_OK) {
-					soggy_log("error!!!: %s does not exist", group_lua_path.c_str());
+				if (!soglua_dofile(L, group_lua_path)) {
 					return false;
 				}
 			}
@@ -561,8 +653,13 @@ bool load_scene_script_data(int sceneid) {
 			// gadgets
 			if (lua_getglobal(L, "gadgets") == LUA_TTABLE) {
 				lua_pushnil(L);
-				while (lua_next(L, -2)) { // key=-2, value=-1
-					luares::SceneEntity *gadget = &group->gadgets.emplace_back();
+			while (lua_next(L, -2)) { // key=-2, value=-1
+				if (!lua_istable(L, -1)) {
+					soggy_log("warn: scene %d block %d group %d has a non-table gadget; skipping it", sceneid, block_id, group_id);
+					lua_pop(L, 1);
+					continue;
+				}
+				luares::SceneEntity *gadget = &group->gadgets.emplace_back();
 
 					soglua_get_vec3f(L, "pos", &gadget->pos);
 					soglua_get_vec3f(L, "rot", &gadget->rot);
@@ -585,8 +682,13 @@ bool load_scene_script_data(int sceneid) {
 			// monsters
 			if (lua_getglobal(L, "monsters") == LUA_TTABLE) {
 				lua_pushnil(L);
-				while (lua_next(L, -2)) { // key=-2, value=-1
-					luares::SceneEntity *monster = &group->monsters.emplace_back();
+			while (lua_next(L, -2)) { // key=-2, value=-1
+				if (!lua_istable(L, -1)) {
+					soggy_log("warn: scene %d block %d group %d has a non-table monster; skipping it", sceneid, block_id, group_id);
+					lua_pop(L, 1);
+					continue;
+				}
+				luares::SceneEntity *monster = &group->monsters.emplace_back();
 
 					soglua_get_vec3f(L, "pos", &monster->pos);
 					soglua_get_vec3f(L, "rot", &monster->rot);
@@ -604,8 +706,13 @@ bool load_scene_script_data(int sceneid) {
 			// npcs
 			if (lua_getglobal(L, "npcs") == LUA_TTABLE) {
 				lua_pushnil(L);
-				while (lua_next(L, -2)) { // key=-2, value=-1
-					luares::SceneEntity *npc = &group->npcs.emplace_back();
+			while (lua_next(L, -2)) { // key=-2, value=-1
+				if (!lua_istable(L, -1)) {
+					soggy_log("warn: scene %d block %d group %d has a non-table npc; skipping it", sceneid, block_id, group_id);
+					lua_pop(L, 1);
+					continue;
+				}
+				luares::SceneEntity *npc = &group->npcs.emplace_back();
 
 					soglua_get_vec3f(L, "pos", &npc->pos);
 					soglua_get_vec3f(L, "rot", &npc->rot);
@@ -620,7 +727,6 @@ bool load_scene_script_data(int sceneid) {
 		}
 	}
 
-	lua_close(L);
-
+	luares::scene_configs.emplace(sceneid, std::move(scene_data));
 	return true;
 }

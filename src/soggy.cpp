@@ -489,17 +489,16 @@ void YSPlayer::make_player_enter_scene_notify_proto(PlayerEnterSceneNotify *play
 
 void YSPlayer::enter_scene(int sceneid, Vec3f pos, Vec3f rot) {
 	int prev_sceneid = this->current_location.sceneid;
-	this->current_location.sceneid = sceneid;
-	this->current_location.pos = pos;
-	this->current_location.rot = rot;
 
 	EnterType entertype;
-	if (this->current_location.sceneid != prev_sceneid) {
+	if (sceneid != prev_sceneid) {
 		// entering a different scene
 		entertype = EnterType::ENTER_JUMP;
+		if (!load_scene_script_data(sceneid)) {
+			soggy_log("error!!!: failed to load scene script data for scene %d", sceneid);
+			return;
+		}
 		this->current_scene_load_state = SceneLoadState::LOADING_NEW_SCENE;
-
-		load_scene_script_data(sceneid);
 		this->loaded_groups.clear();
 		this->scene_entities.clear();
 	} else {
@@ -507,6 +506,10 @@ void YSPlayer::enter_scene(int sceneid, Vec3f pos, Vec3f rot) {
 		entertype = EnterType::ENTER_GOTO;
 		this->current_scene_load_state = SceneLoadState::LOADING_SAME_SCENE;
 	}
+
+	this->current_location.sceneid = sceneid;
+	this->current_location.pos = pos;
+	this->current_location.rot = rot;
 
 	this->changed_position();
 
@@ -516,9 +519,13 @@ void YSPlayer::enter_scene(int sceneid, Vec3f pos, Vec3f rot) {
 }
 
 void YSPlayer::enter_scene_spawn(int sceneid) {
-	load_scene_script_data(sceneid);
+	if (!load_scene_script_data(sceneid)) {
+		soggy_log("error!!!: failed to load scene script data for scene %d", sceneid);
+		return;
+	}
 
 	Vec3f spawn_pos;
+
 	Vec3f spawn_rot;
 	try {
 		luares::SceneConfig *config = &luares::scene_configs.at(sceneid);
@@ -582,10 +589,15 @@ void YSPlayer::changed_position() {
 void YSPlayer::scene_load_group(const luares::SceneGroup *group) {
 	soggy_log("loading group id %d", group->id);
 
-	for (const auto &it : group->gadgets) {
+		for (const auto &it : group->gadgets) {
 		const luares::SceneEntity *gadget = &it;
+		if (gadget->gadget.gadget_id == 0) {
+			soggy_log("warn: skipping gadget with missing gadget_id in scene group %d", group->id);
+			continue;
+		}
 
 		YSRuntimeEntity *entity = this->scene_spawn_gadget(gadget->gadget.gadget_id);
+
 		entity->belong_group_id = group->id;
 		entity->pos = gadget->pos;
 		entity->rot = gadget->rot;
@@ -595,10 +607,15 @@ void YSPlayer::scene_load_group(const luares::SceneGroup *group) {
 		entity_gadget->route_id = gadget->gadget.route_id;
 	}
 
-	for (const auto &it : group->monsters) {
+		for (const auto &it : group->monsters) {
 		const luares::SceneEntity *monster = &it;
+		if (monster->monster.monster_id == 0) {
+			soggy_log("warn: skipping monster with missing monster_id in scene group %d", group->id);
+			continue;
+		}
 
 		YSRuntimeEntity *entity = this->scene_spawn_monster(monster->monster.monster_id);
+
 		entity->belong_group_id = group->id;
 		entity->pos = monster->pos;
 		entity->rot = monster->rot;
@@ -606,10 +623,15 @@ void YSPlayer::scene_load_group(const luares::SceneGroup *group) {
 		entity_monster->config_id = monster->config_id;
 	}
 
-	for (const auto &it : group->npcs) {
+		for (const auto &it : group->npcs) {
 		const luares::SceneEntity *npc = &it;
+		if (npc->npc.npc_id == 0) {
+			soggy_log("warn: skipping npc with missing npc_id in scene group %d", group->id);
+			continue;
+		}
 
 		YSRuntimeEntity *entity = this->scene_spawn_npc(npc->npc.npc_id);
+
 		entity->belong_group_id = group->id;
 		entity->pos = npc->pos;
 		entity->rot = npc->rot;
