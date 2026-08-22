@@ -45,10 +45,33 @@ jobs:
         shell: msys2 {0}
         run: cmake --build build --parallel 2
 
+      - name: Package executable and runtime DLLs
+        if: success()
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          declare -a pending=("build/soggy.exe")
+          declare -A copied=()
+          while ((${#pending[@]})); do
+            current="${pending[0]}"
+            pending=("${pending[@]:1}")
+            while IFS= read -r dll; do
+              [[ -n "$dll" ]] || continue
+              name="$(basename "$dll")"
+              [[ -n "${copied[$name]:-}" ]] && continue
+              cp "$dll" "dist/$name"
+              copied["$name"]=1
+              pending+=("$dll")
+            done < <(ldd "$current" | awk '$3 ~ /^\/mingw64\/bin\/.*\.dll$/ {print $3}')
+          done
+          cp build/soggy.exe dist/
+          test -f dist/soggy.exe
+          ls -lh dist
       - name: Upload executable
         if: success()
         uses: actions/upload-artifact@v7
         with:
           name: soggy-windows-x86_64
-          path: build/soggy.exe
+          path: dist
           if-no-files-found: error
