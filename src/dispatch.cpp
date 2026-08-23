@@ -5,7 +5,7 @@
 
 #include "dispatch.hpp"
 
-// C++
+// C++20
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <format>
 
 // cpp-httplib
 #include <httplib.h>
@@ -33,7 +34,7 @@ void do_query_region_list(const httplib::Request &req, httplib::Response &rsp) {
 
 	writer.StartObject();
 	writer.Key("retcode"); writer.Int(0);
-	writer.Key("clientCustomConfig"); writer.String("{\"sdkenv\":\"2\",\"visitor\":false,\"devicelist\":null}");
+	writer.Key("clientCustomConfig"); writer.String(std::format("{{"sdkenv":"2","visitor":false,"devicelist":null}}").c_str());
 	// ^ these are ALL of keys it checks for in clientCustomConfig
 	// "sdkenv" MUST be >= 2
 	// "devicelist" seems completely unused?
@@ -62,7 +63,7 @@ void do_common_login(const httplib::Request &req, httplib::Response &rsp) {
 	writer.Key("retcode"); writer.Int(0);
 	writer.Key("data");
 	writer.StartObject();
-	writer.Key("uid"); writer.String(std::to_string(1));
+	writer.Key("uid"); writer.String(std::format("{}", 1));
 	writer.Key("token"); writer.String("token1");
 	writer.Key("email"); writer.String("soggy:)");
 	writer.EndObject();

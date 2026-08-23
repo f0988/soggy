@@ -4,7 +4,7 @@
 
 #include "game_data.hpp"
 
-// C++
+// C++20
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -14,6 +14,8 @@
 #include <regex>
 #include <memory>
 #include <utility>
+#include <ranges>
+#include <format>
 
 // rapidjson
 #define RAPIDJSON_HAS_STDSTRING 1
@@ -217,7 +219,7 @@ static bool error = false;
 template <typename T>
 void load_excel(const char *filename, std::unordered_map<int, T> *map, const char *key_column, void (*proc)(T *data, const Excel *excel)) {
 	if (!std::filesystem::exists(filename)) {
-		soggy_log("error!!!: %s does not exist", filename);
+		soggy_log(std::format("error!!!: {} does not exist", filename));
 		error = true;
 		return;
 	}

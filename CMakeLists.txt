@@ -22,7 +22,8 @@ add_subdirectory("extern/enet-1.3.17")
 add_subdirectory("extern/replxx-0.0.4")
 add_subdirectory("extern/inih-r56")
 
-set(CMAKE_CXX_STANDARD "17")
+set(CMAKE_CXX_STANDARD "20")
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # protos
 if(SOGGY_PROTO_SHARED)

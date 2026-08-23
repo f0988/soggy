@@ -1,12 +1,13 @@
 // soggy.cpp
 
-// C++
+// C++20
 #include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <math.h>
 #include <memory>
@@ -15,12 +16,14 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <ranges>
 #include <iostream>
 #include <thread>
 #include <condition_variable>
 #include <mutex>
 #include <optional>
 #include <variant>
+#include <concepts>
 #ifdef _WIN32
 #include <io.h>
 #endif
@@ -184,7 +187,8 @@ int make_entity_id(RuntimeIDCategory cat, int peer_id, int sequence) {
 }
 
 int get_next_runtime_entity_id(RuntimeIDCategory cat) {
-	static std::atomic_int seq[21];
+	// C++20 concept check
+	static_assert(std::is_enum_v<RuntimeIDCategory>, "RuntimeIDCategory must be an enum");
 	assert(is_valid_runtime_id_category(cat));
 	return make_entity_id(cat, PLAYER_PEER_ID, ++seq[cat]);
 }
@@ -1482,8 +1486,7 @@ void handle_EvtBeingHitNotify(YSConnection *conn, const EvtBeingHitNotify *evtbe
 	if (!(damage > 0.0f)) {
 		damage = 20000.0f;
 	}
-	damage = std::min(damage, 50000.0f);
-	avatar->current_hp = std::max(0.0f, avatar->current_hp - damage);
+	damage = std::clamp(damage, 0.0f, 50000.0f);
 	send_avatar_fight_prop_update(conn, avatar);
 	soggy_log("monster %d hit avatar %d for %.0f damage; hp=%.0f", attacker->monster()->monster_id, avatar->avatar_id, damage, avatar->current_hp);
 
