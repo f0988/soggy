@@ -14,9 +14,9 @@ permissions:
 
 jobs:
   build:
-    name: Build on Windows
-    runs-on: windows-latest
-    timeout-minutes: 60
+    name: Build Windows exe from Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
 
     steps:
       - name: Check out source
@@ -41,9 +41,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .ccache
-          key: ${{ runner.os }}-mingw64-ccache-${{ github.sha }}
+          key: linux-mingw64-ccache-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-mingw64-ccache-
+            linux-mingw64-ccache-
 
       - name: Configure CMake
         shell: msys2 {0}
@@ -53,20 +53,15 @@ jobs:
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_SYSTEM_NAME=Windows \
+            -DCMAKE_SYSTEM_PROCESSOR=x86_64
 
       - name: Build
         shell: msys2 {0}
         run: |
           export CCACHE_DIR="$PWD/.ccache"
           cmake --build build --parallel 2
-
-      - name: Show compiler cache statistics
-        if: always()
-        shell: msys2 {0}
-        run: |
-          export CCACHE_DIR="$PWD/.ccache"
-          ccache --show-stats
 
       - name: Package executable and runtime DLLs
         if: success()
