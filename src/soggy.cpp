@@ -141,6 +141,56 @@
 #include "proto/PlayerEnterDungeonRsp.pb.h"
 #include "proto/PlayerQuitDungeonReq.pb.h"
 #include "proto/PlayerQuitDungeonRsp.pb.h"
+#include "proto/UseItemReq.pb.h"
+#include "proto/UseItemRsp.pb.h"
+#include "proto/StoreItemDelNotify.pb.h"
+#include "proto/ItemHint.pb.h"
+#include "proto/ItemAddHintNotify.pb.h"
+#include "proto/PlayerPropNotify.pb.h"
+#include "proto/UnlockAvatarTalentReq.pb.h"
+#include "proto/UnlockAvatarTalentRsp.pb.h"
+#include "proto/AvatarUnlockTalentNotify.pb.h"
+#include "proto/SpringUseReq.pb.h"
+#include "proto/SpringUseRsp.pb.h"
+#include "proto/SetPlayerNameReq.pb.h"
+#include "proto/SetPlayerNameRsp.pb.h"
+#include "proto/SetOpenStateReq.pb.h"
+#include "proto/SetOpenStateRsp.pb.h"
+#include "proto/OpenStateChangeNotify.pb.h"
+#include "proto/SetPlayerBornDataReq.pb.h"
+#include "proto/SetPlayerBornDataRsp.pb.h"
+#include "proto/GetOnlinePlayerListReq.pb.h"
+#include "proto/GetOnlinePlayerListRsp.pb.h"
+#include "proto/OnlinePlayerInfo.pb.h"
+#include "proto/PlayerSetLanguageReq.pb.h"
+#include "proto/PlayerSetLanguageRsp.pb.h"
+#include "proto/GadgetInteractReq.pb.h"
+#include "proto/GadgetInteractRsp.pb.h"
+#include "proto/GadgetStateNotify.pb.h"
+#include "proto/EntityForceSyncReq.pb.h"
+#include "proto/EntityForceSyncRsp.pb.h"
+#include "proto/SceneEntitiesMovesReq.pb.h"
+#include "proto/SceneEntitiesMovesRsp.pb.h"
+#include "proto/SceneAvatarStaminaStepReq.pb.h"
+#include "proto/SceneAvatarStaminaStepRsp.pb.h"
+#include "proto/SceneEntityDrownReq.pb.h"
+#include "proto/SceneEntityDrownRsp.pb.h"
+#include "proto/SeeMonsterReq.pb.h"
+#include "proto/SeeMonsterRsp.pb.h"
+#include "proto/EnterWorldAreaReq.pb.h"
+#include "proto/EnterWorldAreaRsp.pb.h"
+#include "proto/SetSceneWeatherAreaReq.pb.h"
+#include "proto/SetSceneWeatherAreaRsp.pb.h"
+#include "proto/GetCompoundDataReq.pb.h"
+#include "proto/GetCompoundDataRsp.pb.h"
+#include "proto/ChooseCurAvatarTeamReq.pb.h"
+#include "proto/ChooseCurAvatarTeamRsp.pb.h"
+#include "proto/AvatarDieAnimationEndReq.pb.h"
+#include "proto/AvatarDieAnimationEndRsp.pb.h"
+#include "proto/DelMailReq.pb.h"
+#include "proto/DelMailRsp.pb.h"
+#include "proto/PlayerLogoutReq.pb.h"
+#include "proto/PlayerLogoutRsp.pb.h"
 #include "proto/cmdids.hpp"
 
 // soggy
@@ -249,8 +299,14 @@ struct YSRuntimeEntity {
 		int config_id = 0;
 		int monster_id = 0;
 		std::vector<int> weapon_gadget_ids;
+		// runtime state
+		int level = 1;
+		float current_hp = 0.0f;
+		float max_hp = 0.0f;
 
 		const exceloutput::MonsterData *get_excel() const;
+		// recomputes max_hp from the level and refills current_hp
+		void set_level(int level);
 	};
 	struct Npc {
 		int npc_id = 0;
@@ -291,6 +347,10 @@ struct YSAvatar {
 	int avatar_id = 0;
 	int avatar_guid = 0;
 	int skill_depot_id = 0;
+	int level = 1;
+	int exp = 0;
+	int promote_level = 0;
+	float max_hp = 123456.0f;
 	int weapon_guid = 0;
 	int reliquary_bracer_guid = 0;
 	int reliquary_dress_guid = 0;
@@ -350,7 +410,7 @@ struct YSPlayer {
 
 	// persist data
 	//int uid = 0;
-	//std::string name;
+	std::string nickname = PLAYER_NAME;
 	std::unordered_map<int, YSAvatar> avatars;
 	std::unordered_map<int, int> equips_ref; // redundant; item guid -> avatar guid
 	std::unordered_map<int, int> avatars_by_id_ref; // redundant; avatar id -> avatar guid
@@ -358,6 +418,10 @@ struct YSPlayer {
 	int team_current_avatar_guid = 0;
 	std::unordered_map<int, YSPlayerItem> items;
 	int scoin = 1;
+	int hcoin = 1;
+	bool has_born = true; // set to false to make the client ask for born data
+	std::unordered_map<int, int> shop_bought_num; // shop goods id -> bought count
+	std::unordered_map<int, int> open_states; // open state type -> value
 	std::unordered_set<int> claimed_mail_ids;
 
 	// methods
@@ -368,6 +432,11 @@ struct YSPlayer {
 	YSAvatar *add_avatar(int avatar_id);
 	void remove_avatar(int guid);
 	YSPlayerItem *add_item(int item_id);
+	int count_item(int item_id) const; // total count across every stack
+	YSPlayerItem *grant_item(int item_id, int count); // adds or stacks an item
+	bool consume_item(int item_id, int count, std::vector<int> *changed_guids, std::vector<int> *deleted_guids);
+	void send_store_item_changes(const std::vector<int> &changed_guids, const std::vector<int> &deleted_guids);
+	void send_prop_notify(const std::vector<PropType> &prop_types);
 	YSRuntimeEntity *scene_spawn_gadget(int gadget_id);
 	YSRuntimeEntity *scene_spawn_monster(int monster_id);
 	YSRuntimeEntity *scene_spawn_npc(int npc_id);
@@ -473,7 +542,7 @@ void YSPlayer::fill_player_props(google::protobuf::Map<uint32_t, PropValue> *pro
 	pb_add_prop_pair(prop_map, PropType::PROP_CUR_TEMPORARY_STAMINA, 15000);
 	pb_add_prop_pair(prop_map, PropType::PROP_PLAYER_LEVEL, 20); // adventure rank
 	pb_add_prop_pair(prop_map, PropType::PROP_PLAYER_EXP, 0); // adventure exp
-	pb_add_prop_pair(prop_map, PropType::PROP_PLAYER_HCOIN, 1); // primogem
+	pb_add_prop_pair(prop_map, PropType::PROP_PLAYER_HCOIN, static_cast<uint32_t>(this->hcoin)); // primogem
 	pb_add_prop_pair(prop_map, PropType::PROP_PLAYER_SCOIN, static_cast<uint32_t>(this->scoin)); // mora
 	pb_add_prop_pair(prop_map, PropType::PROP_IS_WORLD_ENTERABLE, 1);
 	pb_add_prop_pair(prop_map, PropType::PROP_IS_MP_MODE_AVAILABLE, 1);
@@ -625,6 +694,7 @@ void YSPlayer::scene_load_group(const luares::SceneGroup *group) {
 		entity->rot = monster->rot;
 		YSRuntimeEntity::Monster *entity_monster = entity->monster();
 		entity_monster->config_id = monster->config_id;
+		entity_monster->set_level(monster->monster.level);
 	}
 
 		for (const auto &it : group->npcs) {
@@ -803,6 +873,12 @@ const exceloutput::GadgetData *YSRuntimeEntity::Gadget::get_excel() const {
 const exceloutput::MonsterData *YSRuntimeEntity::Monster::get_excel() const {
 	return &exceloutput::monster_datas.at(this->monster_id);
 }
+void YSRuntimeEntity::Monster::set_level(int level) {
+	this->level = std::max(level, 1);
+	// future: use the real monster hp curve from the excel / bin data
+	this->max_hp = 100.0f + static_cast<float>(this->level) * 100.0f;
+	this->current_hp = this->max_hp;
+}
 const exceloutput::NpcData *YSRuntimeEntity::Npc::get_excel() const {
 	return &exceloutput::npc_datas.at(this->npc_id);
 }
@@ -812,15 +888,14 @@ const exceloutput::NpcData *YSRuntimeEntity::Npc::get_excel() const {
 //
 
 void YSAvatar::fill_avatar_props(google::protobuf::Map<uint32_t, PropValue> *prop_map) const {
-	// future: unhardcode this
-	pb_add_prop_pair(prop_map, PropType::PROP_EXP, 1); // avatar exp
-	pb_add_prop_pair(prop_map, PropType::PROP_BREAK_LEVEL, 0); // avatar promote level
-	pb_add_prop_pair(prop_map, PropType::PROP_LEVEL, 1); // avatar level
+	pb_add_prop_pair(prop_map, PropType::PROP_EXP, static_cast<uint32_t>(this->exp)); // avatar exp
+	pb_add_prop_pair(prop_map, PropType::PROP_BREAK_LEVEL, static_cast<uint32_t>(this->promote_level)); // avatar promote level
+	pb_add_prop_pair(prop_map, PropType::PROP_LEVEL, static_cast<uint32_t>(this->level)); // avatar level
 }
 
 void YSAvatar::fill_avatar_fight_props(google::protobuf::Map<uint32_t, float> *fight_prop_map) const {
-	// future: unhardcode this
-	const float max_hp = 123456.0f;
+	// future: unhardcode the stats that don't come from the avatar level
+	const float max_hp = this->max_hp;
 	fight_prop_map->insert({ FightPropType::FIGHT_PROP_BASE_HP, max_hp });
 	fight_prop_map->insert({ FightPropType::FIGHT_PROP_HP, max_hp });
 	fight_prop_map->insert({ FightPropType::FIGHT_PROP_HP_PERCENT, 0.0f });
@@ -855,14 +930,15 @@ void YSAvatar::fill_avatar_fight_props(google::protobuf::Map<uint32_t, float> *f
 void send_avatar_fight_prop_update(YSConnection *conn, const YSAvatar *avatar) {
 	AvatarFightPropNotify avatar_notify;
 	avatar_notify.set_avatarguid(avatar->avatar_guid);
-	avatar_notify.mutable_fightpropmap()->insert({ FightPropType::FIGHT_PROP_CUR_HP, avatar->current_hp });
-	avatar_notify.mutable_fightpropmap()->insert({ FightPropType::FIGHT_PROP_MAX_HP, 123456.0f });
+	avatar->fill_avatar_fight_props(avatar_notify.mutable_fightpropmap());
 	conn->send_packet(&avatar_notify);
 
+	// the on-field entity needs the same update
 	EntityFightPropUpdateNotify entity_notify;
 	entity_notify.set_entityid(avatar->avatar_entity_id);
-	entity_notify.mutable_fightpropmap()->insert({ FightPropType::FIGHT_PROP_CUR_HP, avatar->current_hp });
-	entity_notify.mutable_fightpropmap()->insert({ FightPropType::FIGHT_PROP_MAX_HP, 123456.0f });
+	for (const auto &it : avatar_notify.fightpropmap()) {
+		entity_notify.mutable_fightpropmap()->insert({ it.first, it.second });
+	}
 	conn->send_packet(&entity_notify);
 }
 
@@ -1047,13 +1123,119 @@ void YSPlayer::switch_avatar(int guid) {
 }
 
 YSPlayerItem *YSPlayer::add_item(int item_id) {
-	// future: check materials for stacking
 	int item_guid = get_next_guid();
 
 	YSPlayerItem *item = &this->items[item_guid];
 	item->guid = item_guid;
 	item->item_id = item_id;
 	return item;
+}
+
+int YSPlayer::count_item(int item_id) const {
+	int total = 0;
+	for (const auto &it : this->items) {
+		const YSPlayerItem *item = &it.second;
+		if (item->item_id != item_id) continue;
+		if (item->get_excel()->type == ItemType::ITEM_MATERIAL) {
+			total += item->material.count;
+		} else {
+			total += 1;
+		}
+	}
+	return total;
+}
+
+YSPlayerItem *YSPlayer::grant_item(int item_id, int count) {
+	if (count <= 0) {
+		return NULL;
+	}
+	const exceloutput::ItemData *excel_item = &exceloutput::item_datas.at(item_id);
+	if (excel_item->type == ItemType::ITEM_MATERIAL) {
+		// stack onto an existing pile
+		for (auto &it : this->items) {
+			YSPlayerItem *item = &it.second;
+			if (item->item_id != item_id) continue;
+			item->material.count += count;
+			return item;
+		}
+	}
+	YSPlayerItem *item = this->add_item(item_id);
+	if (excel_item->type == ItemType::ITEM_MATERIAL) {
+		item->material.count = count;
+	}
+	return item;
+}
+
+bool YSPlayer::consume_item(int item_id, int count, std::vector<int> *changed_guids, std::vector<int> *deleted_guids) {
+	if (count <= 0) {
+		return false;
+	}
+	if (this->count_item(item_id) < count) {
+		return false;
+	}
+	int remaining = count;
+	for (auto it = this->items.begin(); it != this->items.end();) {
+		YSPlayerItem *item = &it.second;
+		// only stackable materials can be consumed by count
+		if (item->item_id != item_id || item->get_excel()->type != ItemType::ITEM_MATERIAL) {
+			++it;
+			continue;
+		}
+		const int take = std::min(item->material.count, remaining);
+		item->material.count -= take;
+		remaining -= take;
+		if (item->material.count <= 0) {
+			if (deleted_guids != NULL) {
+				deleted_guids->push_back(item->guid);
+			}
+			it = this->items.erase(it);
+		} else {
+			if (changed_guids != NULL) {
+				changed_guids->push_back(item->guid);
+			}
+			++it;
+		}
+		if (remaining <= 0) {
+			break;
+		}
+	}
+	return remaining == 0;
+}
+
+void YSPlayer::send_store_item_changes(const std::vector<int> &changed_guids, const std::vector<int> &deleted_guids) {
+	if (!changed_guids.empty()) {
+		StoreItemChangeNotify notify;
+		notify.set_storetype(StoreType::STORE_PACK);
+		for (int guid : changed_guids) {
+			const auto it = this->items.find(guid);
+			if (it == this->items.end()) continue;
+			it->second.make_item_proto(notify.add_itemlist());
+		}
+		if (notify.itemlist_size() > 0) {
+			this->conn->send_packet(&notify);
+		}
+	}
+	if (!deleted_guids.empty()) {
+		StoreItemDelNotify notify;
+		notify.set_storetype(StoreType::STORE_PACK);
+		for (int guid : deleted_guids) {
+			notify.add_guidlist(guid);
+		}
+		this->conn->send_packet(&notify);
+	}
+}
+
+void YSPlayer::send_prop_notify(const std::vector<PropType> &prop_types) {
+	google::protobuf::Map<uint32_t, PropValue> all_props;
+	this->fill_player_props(&all_props);
+
+	PlayerPropNotify notify;
+	for (PropType prop_type : prop_types) {
+		const auto it = all_props.find(prop_type);
+		if (it == all_props.end()) continue;
+		(*notify.mutable_propmap())[prop_type] = it->second;
+	}
+	this->conn->send_packet(&notify);
 }
 
 YSAvatar *YSPlayer::add_avatar(int avatar_id) {
@@ -1086,6 +1268,7 @@ YSAvatar *YSPlayer::add_avatar(int avatar_id) {
 	}
 
 	avatar->recalc_talent_ids();
+	avatar->current_hp = avatar->max_hp;
 
 	if (this->has_sent_avatardatanotify) {
 		// future: send AvatarAddNotify
@@ -1120,6 +1303,7 @@ YSRuntimeEntity *YSPlayer::scene_spawn_monster(int monster_id) {
 	entity->entity_type = ProtEntityType::PROT_ENTITY_MONSTER;
 	YSRuntimeEntity::Monster *entity_monster = &entity->var.emplace<YSRuntimeEntity::Monster>(YSRuntimeEntity::Monster());
 	entity_monster->monster_id = monster_id;
+	entity_monster->set_level(1); // scene_load_group overwrites this with the lua level
 
 	const exceloutput::MonsterData *excel_monster = entity_monster->get_excel();
 
@@ -1214,7 +1398,7 @@ void handle_PlayerLoginReq(YSConnection *conn, const PlayerLoginReq *playerlogin
 	conn->player->current_scene_load_state = SceneLoadState::LOADING_NEW_SCENE;
 
 	PlayerDataNotify playerdatanotify;
-	playerdatanotify.set_nickname(PLAYER_NAME);
+	playerdatanotify.set_nickname(conn->player->nickname);
 	playerdatanotify.set_servertime(0);
 	conn->player->fill_player_props(playerdatanotify.mutable_propmap());
 	conn->send_packet(&playerdatanotify);
@@ -1250,6 +1434,10 @@ void handle_PlayerLoginReq(YSConnection *conn, const PlayerLoginReq *playerlogin
 	openstatemap->insert({ OpenStateType::OPEN_STATE_GUIDE_TALENT, 1 });
 	openstatemap->insert({ OpenStateType::OPEN_STATE_GUIDE_RELIC, 1 });
 	openstatemap->insert({ OpenStateType::OPEN_STATE_GUIDE_RELIC_PROM, 1 });
+	// open states changed by the player override the defaults above
+	for (const auto &it : conn->player->open_states) {
+		(*openstatemap)[it.first] = static_cast<uint32_t>(it.second);
+	}
 	conn->send_packet(&openstateupdatenotify);
 
 	PlayerStoreNotify playerstorenotify;
@@ -1371,7 +1559,7 @@ void handle_SceneInitFinishReq(YSConnection *conn, const SceneInitFinishReq *sce
 	ScenePlayerInfo *sceneplayerinfo = sceneplayerinfonotify.add_playerinfolist();
 	sceneplayerinfo->set_uid(PLAYER_UID);
 	sceneplayerinfo->set_peerid(PLAYER_PEER_ID);
-	sceneplayerinfo->set_name(PLAYER_NAME);
+	sceneplayerinfo->set_name(conn->player->nickname);
 	sceneplayerinfo->set_isconnected(true);
 	conn->send_packet(&sceneplayerinfonotify);
 
@@ -1456,19 +1644,147 @@ void handle_SceneEntityMoveReq(YSConnection *conn, const SceneEntityMoveReq *sce
 	// in the future this would use the received entityId to determine whether to record movement.
 	// all scene entities would be despawned as soon as a transpoint is used, so the entity id in this packet would be invalid.
 	// for now, just ignore it if the scene isn't done loading.
-		if (conn->player->current_scene_load_state == SceneLoadState::DONE && conn->player->get_current_avatar()->alive) {
-			if (sceneentitymovereq->entityid() == avatar_entity_id) {
+	if (conn->player->current_scene_load_state == SceneLoadState::DONE && conn->player->get_current_avatar()->alive) {
+		if (sceneentitymovereq->entityid() == avatar_entity_id) {
 			conn->player->current_location.pos = pb_convert_vector(pos);
 			conn->player->current_location.rot = pb_convert_vector(&sceneentitymovereq->motioninfo().rot());
 			conn->player->current_location.motionstate = sceneentitymovereq->motioninfo().state();
-										conn->player->changed_position();
+			conn->player->changed_position();
 		}
 	}
 }
 
-void handle_EvtBeingHitNotify(YSConnection *conn, const EvtBeingHitNotify *evtbeinghitnotify) {
+void handle_EntityForceSyncReq(YSConnection *conn, const EntityForceSyncReq *entityforcesyncreq) {
+	// the client uses this to make the server accept a position that the regular movement
+	// packets can't describe (after falls, teleports, swimming, ...). record it like movement.
+	YSPlayer *player = conn->player;
+	const int avatar_entity_id = player->get_current_avatar()->avatar_entity_id;
+
+	if (player->current_scene_load_state == SceneLoadState::DONE && static_cast<int>(entityforcesyncreq->entityid()) == avatar_entity_id) {
+		player->current_location.pos = pb_convert_vector(&entityforcesyncreq->motioninfo().pos());
+		player->current_location.rot = pb_convert_vector(&entityforcesyncreq->motioninfo().rot());
+		player->current_location.motionstate = entityforcesyncreq->motioninfo().state();
+		player->changed_position();
+	}
+
+	EntityForceSyncRsp entityforcesyncrsp;
+	entityforcesyncrsp.set_retcode(Retcode::RET_SUCC);
+	entityforcesyncrsp.set_entityid(entityforcesyncreq->entityid());
+	entityforcesyncrsp.set_scenetime(entityforcesyncreq->scenetime());
+	conn->send_packet(&entityforcesyncrsp);
+}
+
+void handle_SceneEntitiesMovesReq(YSConnection *conn, const SceneEntitiesMovesReq *sceneentitiesmovesreq) {
+	// entity movement isn't validated, so nothing can fail
+	SceneEntitiesMovesRsp sceneentitiesmovesrsp;
+	conn->send_packet(&sceneentitiesmovesrsp);
+}
+
+void handle_SceneAvatarStaminaStepReq(YSConnection *conn, const SceneAvatarStaminaStepReq *sceneavatarstaminastepreq) {
+	// stamina consumption isn't simulated; the client can keep going
+	conn->send_empty_rsp_with_retcode<SceneAvatarStaminaStepRsp>(Retcode::RET_SUCC);
+}
+
+void handle_SceneEntityDrownReq(YSConnection *conn, const SceneEntityDrownReq *sceneentitydrownreq) {
 	YSAvatar *avatar = conn->player->get_current_avatar();
+
+	if (avatar->alive) {
+		avatar->alive = false;
+		avatar->current_hp = 0.0f;
+		send_avatar_fight_prop_update(conn, avatar);
+		send_avatar_life_state(conn, avatar, LifeState::LIFE_DEAD, 0, PlayerDieType::PLAYER_DIE_DRAWN);
+
+		WorldPlayerDieNotify worldplayerdienotify;
+		worldplayerdienotify.set_dietype(PlayerDieType::PLAYER_DIE_DRAWN);
+		worldplayerdienotify.set_murdererentityid(0);
+		worldplayerdienotify.set_monsterid(0);
+		conn->send_packet(&worldplayerdienotify);
+	}
+
+	SceneEntityDrownRsp sceneentitydrownrsp;
+	sceneentitydrownrsp.set_retcode(Retcode::RET_SUCC);
+	sceneentitydrownrsp.set_entityid(sceneentitydrownreq->entityid());
+	conn->send_packet(&sceneentitydrownrsp);
+}
+
+void handle_SeeMonsterReq(YSConnection *conn, const SeeMonsterReq *seemonsterreq) {
+	// all monsters are already marked as seen at login (AllSeenMonsterNotify)
+	conn->send_empty_rsp_with_retcode<SeeMonsterRsp>(Retcode::RET_SUCC);
+}
+
+void handle_EnterWorldAreaReq(YSConnection *conn, const EnterWorldAreaReq *enterworldareareq) {
+	EnterWorldAreaRsp enterworldarearsp;
+	enterworldarearsp.set_retcode(Retcode::RET_SUCC);
+	enterworldarearsp.set_areatype(enterworldareareq->areatype());
+	enterworldarearsp.set_areaid(enterworldareareq->areaid());
+	conn->send_packet(&enterworldarearsp);
+}
+
+void handle_SetSceneWeatherAreaReq(YSConnection *conn, const SetSceneWeatherAreaReq *setsceneweatherareareq) {
+	// weather is cosmetic and driven by the client
+	conn->send_empty_rsp_with_retcode<SetSceneWeatherAreaRsp>(Retcode::RET_SUCC);
+}
+
+void handle_GetCompoundDataReq(YSConnection *conn, const GetCompoundDataReq *getcompounddatareq) {
+	// future: implement the crafting queue
+	conn->send_empty_rsp_with_retcode<GetCompoundDataRsp>(Retcode::RET_SUCC);
+}
+
+void handle_monster_damaged(YSConnection *conn, YSRuntimeEntity *monster_entity, const AttackResult *attack_result) {
+	YSRuntimeEntity::Monster *monster = monster_entity->monster();
+
+	float damage = attack_result->damage();
+	if (!(damage > 0.0f)) {
+		damage = 1000.0f;
+	}
+	monster->current_hp = std::max(0.0f, monster->current_hp - damage);
+
+	EntityFightPropUpdateNotify fight_prop_notify;
+	fight_prop_notify.set_entityid(monster_entity->runtime_entity_id);
+	fight_prop_notify.mutable_fightpropmap()->insert({ FightPropType::FIGHT_PROP_CUR_HP, monster->current_hp });
+	fight_prop_notify.mutable_fightpropmap()->insert({ FightPropType::FIGHT_PROP_MAX_HP, monster->max_hp });
+	conn->send_packet(&fight_prop_notify);
+
+	soggy_log("avatar hit monster %d (level %d) for %.0f damage; hp=%.0f/%.0f", monster->monster_id, monster->level, damage, monster->current_hp, monster->max_hp);
+
+	if (monster->current_hp > 0.0f) {
+		return;
+	}
+
+	// the monster died
+	monster_entity->alive = false;
+	// the disappear packet is sent right here, so flush won't send it again
+	monster_entity->has_sent_appear = false;
+
+	SceneEntityDisappearNotify disappear_notify;
+	disappear_notify.add_entitylist(monster_entity->runtime_entity_id);
+	disappear_notify.set_disappeartype(VisionType::VISION_DIE);
+	conn->send_packet(&disappear_notify);
+	conn->player->scene_flush_entities();
+
+	// future: drop real items from the monster drop table
+	const int mora_reward = 20 + monster->level * 20;
+	conn->player->scoin += mora_reward;
+	conn->player->send_prop_notify({ PropType::PROP_PLAYER_SCOIN });
+	soggy_log("monster %d died; granted %d mora", monster->monster_id, mora_reward);
+}
+
+void handle_EvtBeingHitNotify(YSConnection *conn, const EvtBeingHitNotify *evtbeinghitnotify) {
 	const AttackResult *attack_result = &evtbeinghitnotify->attackresult();
+
+	// case 1: an entity in this scene is hit. track monster hp server-side so that kills can be
+	// detected and rewarded.
+	const auto defense_it = conn->player->scene_entities.find(attack_result->defenseid());
+	if (defense_it != conn->player->scene_entities.end()) {
+		YSRuntimeEntity *defense = &defense_it->second;
+		if (defense->alive && defense->entity_type == ProtEntityType::PROT_ENTITY_MONSTER) {
+			handle_monster_damaged(conn, defense, attack_result);
+		}
+		return;
+	}
+
+	// case 2: the current avatar is hit by a monster
+	YSAvatar *avatar = conn->player->get_current_avatar();
 	if (!avatar->alive || (attack_result->defenseid() != 0 && attack_result->defenseid() != avatar->avatar_entity_id)) {
 		return;
 	}
@@ -1487,6 +1803,7 @@ void handle_EvtBeingHitNotify(YSConnection *conn, const EvtBeingHitNotify *evtbe
 		damage = 20000.0f;
 	}
 	damage = std::clamp(damage, 0.0f, 50000.0f);
+	avatar->current_hp = std::max(0.0f, avatar->current_hp - damage);
 	send_avatar_fight_prop_update(conn, avatar);
 	soggy_log("monster %d hit avatar %d for %.0f damage; hp=%.0f", attacker->monster()->monster_id, avatar->avatar_id, damage, avatar->current_hp);
 
@@ -1589,6 +1906,16 @@ void handle_ChangeAvatarReq(YSConnection *conn, const ChangeAvatarReq *changeava
 	conn->send_packet(&changeavatarrsp);
 }
 
+void handle_AvatarDieAnimationEndReq(YSConnection *conn, const AvatarDieAnimationEndReq *avatardieanimationendreq) {
+	// the client finished playing the death animation. nothing else to do server-side:
+	// the avatar is already marked dead and the client is showing the death ui.
+	AvatarDieAnimationEndRsp avatardieanimationendrsp;
+	avatardieanimationendrsp.set_retcode(Retcode::RET_SUCC);
+	avatardieanimationendrsp.set_dieguid(avatardieanimationendreq->dieguid());
+	avatardieanimationendrsp.set_skillid(avatardieanimationendreq->skillid());
+	conn->send_packet(&avatardieanimationendrsp);
+}
+
 void fill_demo_mail(MailData *maildata, bool is_attachment_got) {
 	maildata->set_mailid(1);
 	EquipParam *item = maildata->add_itemlist();
@@ -1635,7 +1962,7 @@ void handle_GetMailItemReq(YSConnection *conn, const GetMailItemReq *getmailitem
 	}
 
 	PlayerDataNotify playerdatanotify;
-	playerdatanotify.set_nickname(PLAYER_NAME);
+	playerdatanotify.set_nickname(conn->player->nickname);
 	playerdatanotify.set_servertime(0);
 	conn->player->fill_player_props(playerdatanotify.mutable_propmap());
 	conn->send_packet(&playerdatanotify);
@@ -1643,6 +1970,17 @@ void handle_GetMailItemReq(YSConnection *conn, const GetMailItemReq *getmailitem
 	MailChangeNotify mailchangenotify;
 	fill_demo_mail(mailchangenotify.add_maillist(), true);
 	conn->send_packet(&mailchangenotify);
+}
+
+void handle_DelMailReq(YSConnection *conn, const DelMailReq *delmailreq) {
+	// only the demo mail exists; deleting it just forgets it
+	DelMailRsp delmailrsp;
+	delmailrsp.set_retcode(Retcode::RET_SUCC);
+	for (uint32_t mail_id : delmailreq->mailidlist()) {
+		conn->player->claimed_mail_ids.erase(static_cast<int>(mail_id));
+		delmailrsp.add_mailidlist(mail_id);
+	}
+	conn->send_packet(&delmailrsp);
 }
 
 void handle_WorldPlayerReviveReq(YSConnection *conn, const WorldPlayerReviveReq *worldplayerrevivereq) {
@@ -1655,7 +1993,7 @@ void handle_WorldPlayerReviveReq(YSConnection *conn, const WorldPlayerReviveReq 
 	}
 
 	avatar->alive = true;
-	avatar->current_hp = 123456.0f;
+	avatar->current_hp = avatar->max_hp;
 	send_avatar_fight_prop_update(conn, avatar);
 	send_avatar_life_state(conn, avatar, LifeState::LIFE_REVIVE, 0, PlayerDieType::PLAYER_DIE_NONE);
 
@@ -1680,7 +2018,8 @@ void handle_GetShopReq(YSConnection *conn, const GetShopReq *getshopreq) {
 			goods->mutable_goodsitem()->set_count(excel_shop_goods->result_item_count);
 			goods->set_scoin(excel_shop_goods->mora_cost);
 			goods->set_hcoin(excel_shop_goods->primogem_cost);
-			goods->set_boughtnum(0);
+			const auto bought_it = conn->player->shop_bought_num.find(excel_shop_plan->goods_id);
+			goods->set_boughtnum(static_cast<uint32_t>(bought_it == conn->player->shop_bought_num.end() ? 0 : bought_it->second));
 			goods->set_buylimit(excel_shop_goods->max_purchases);
 			if (excel_shop_goods->consume_1_item_id != 0) {
 				ItemParam *cost = goods->add_costitemlist();
@@ -1805,6 +2144,23 @@ void handle_SetUpAvatarTeamReq(YSConnection *conn, const SetUpAvatarTeamReq *set
 	conn->send_packet(&setupavatarteamrsp);
 }
 
+void handle_ChooseCurAvatarTeamReq(YSConnection *conn, const ChooseCurAvatarTeamReq *choosecuravatarteamreq) {
+	// only one team exists for now
+	if (choosecuravatarteamreq->teamid() != PLAYER_TEAM_ID) {
+		conn->send_empty_rsp_with_retcode<ChooseCurAvatarTeamRsp>(Retcode::RET_FAIL);
+		return;
+	}
+
+	ChooseCurAvatarTeamRsp choosecuravatarteamrsp;
+	choosecuravatarteamrsp.set_retcode(Retcode::RET_SUCC);
+	choosecuravatarteamrsp.set_curteamid(PLAYER_TEAM_ID);
+	for (int guid : conn->player->team_avatars) {
+		YSAvatar *avatar = &conn->player->avatars.at(guid);
+		choosecuravatarteamrsp.mutable_avatarentityidmap()->insert({ (uint64_t)guid, (uint32_t)avatar->avatar_entity_id });
+	}
+	conn->send_packet(&choosecuravatarteamrsp);
+}
+
 void handle_SceneGetAreaExplorePercentReq(YSConnection *conn, const SceneGetAreaExplorePercentReq *scenegetareaexplorepercentreq) {
 	SceneGetAreaExplorePercentRsp scenegetareaexplorepercentrsp;
 	scenegetareaexplorepercentrsp.set_retcode(Retcode::RET_SUCC);
@@ -1813,8 +2169,379 @@ void handle_SceneGetAreaExplorePercentReq(YSConnection *conn, const SceneGetArea
 	conn->send_packet(&scenegetareaexplorepercentrsp);
 }
 
+void handle_GadgetInteractReq(YSConnection *conn, const GadgetInteractReq *gadgetinteractreq) {
+	YSPlayer *player = conn->player;
+	const uint32_t entity_id = gadgetinteractreq->gadgetentityid();
+
+	const auto entity_it = player->scene_entities.find(static_cast<int>(entity_id));
+	if (entity_it == player->scene_entities.end()) {
+		conn->send_empty_rsp_with_retcode<GadgetInteractRsp>(Retcode::RET_GADGET_NOT_EXIST);
+		return;
+	}
+
+	YSRuntimeEntity *entity = &entity_it->second;
+	if (!entity->alive || entity->entity_type != ProtEntityType::PROT_ENTITY_GADGET) {
+		conn->send_empty_rsp_with_retcode<GadgetInteractRsp>(Retcode::RET_GADGET_NOT_EXIST);
+		return;
+	}
+
+	YSRuntimeEntity::Gadget *gadget = entity->gadget();
+	const exceloutput::GadgetData *excel_gadget = gadget->get_excel();
+
+	// only chests are interactable for now. everything else is simply ignored
+	if (excel_gadget->entity_type != EntityType::ENTITY_Chest) {
+		return;
+	}
+
+	if (gadget->gadget_state != GadgetState::GADGET_STATE_ChestOpened) {
+		gadget->gadget_state = GadgetState::GADGET_STATE_ChestOpened;
+
+		GadgetStateNotify gadgetstatenotify;
+		gadgetstatenotify.set_gadgetentityid(entity_id);
+		gadgetstatenotify.set_gadgetstate(gadget->gadget_state);
+		gadgetstatenotify.set_isenableinteract(false);
+		conn->send_packet(&gadgetstatenotify);
+
+		// future: use the chest drop table for the reward
+		player->hcoin += 5;
+		player->scoin += 100;
+		player->send_prop_notify({ PropType::PROP_PLAYER_SCOIN, PropType::PROP_PLAYER_HCOIN });
+
+		// chests are one-off: they disappear after being opened
+		player->scene_despawn_entity(static_cast<int>(entity_id));
+		player->scene_flush_entities();
+	}
+
+	GadgetInteractRsp gadgetinteractrsp;
+	gadgetinteractrsp.set_retcode(Retcode::RET_SUCC);
+	gadgetinteractrsp.set_gadgetentityid(entity_id);
+	gadgetinteractrsp.set_gadgetid(gadgetinteractreq->gadgetid());
+	gadgetinteractrsp.set_optype(gadgetinteractreq->optype());
+	gadgetinteractrsp.set_interacttype(InteractType::INTERACT_OPEN_CHEST);
+	conn->send_packet(&gadgetinteractrsp);
+}
+
 void handle_BuyGoodsReq(YSConnection *conn, const BuyGoodsReq *buygoodsreq) {
-	conn->send_empty_rsp_with_retcode<BuyGoodsRsp>(Retcode::RET_GOODS_NOT_EXIST);
+	YSPlayer *player = conn->player;
+	const ShopType shop_type = static_cast<ShopType>(buygoodsreq->shoptype());
+	const int goods_id = static_cast<int>(buygoodsreq->goods().goodsid());
+	const uint32_t buy_count = buygoodsreq->buycount() == 0 ? 1 : buygoodsreq->buycount();
+
+	// the goods must be part of a plan of the requested shop
+	const exceloutput::ShopGoodsData *goods = NULL;
+	for (const auto &it : exceloutput::shop_plan_datas) {
+		const exceloutput::ShopPlanData *shop_plan = &it.second;
+		if (shop_plan->shop_type != shop_type || shop_plan->goods_id != goods_id) continue;
+		const auto goods_it = exceloutput::shop_goods_datas.find(goods_id);
+		if (goods_it == exceloutput::shop_goods_datas.end()) continue;
+		goods = &goods_it->second;
+		break;
+	}
+	if (goods == NULL) {
+		conn->send_empty_rsp_with_retcode<BuyGoodsRsp>(Retcode::RET_GOODS_NOT_EXIST);
+		return;
+	}
+
+	// purchase limit
+	int &bought_num = player->shop_bought_num[goods_id];
+	if (goods->max_purchases != 0 && static_cast<int>(bought_num + buy_count) > goods->max_purchases) {
+		conn->send_empty_rsp_with_retcode<BuyGoodsRsp>(Retcode::RET_GOODS_BUY_NUM_NOT_ENOUGH);
+		return;
+	}
+
+	// costs
+	const int scoin_cost = goods->mora_cost * static_cast<int>(buy_count);
+	const int hcoin_cost = goods->primogem_cost * static_cast<int>(buy_count);
+	if (scoin_cost > player->scoin) {
+		conn->send_empty_rsp_with_retcode<BuyGoodsRsp>(Retcode::RET_SCOIN_NOT_ENOUGH);
+		return;
+	}
+	if (hcoin_cost > player->hcoin) {
+		conn->send_empty_rsp_with_retcode<BuyGoodsRsp>(Retcode::RET_HCOIN_NOT_ENOUGH);
+		return;
+	}
+
+	// check every material cost before consuming anything
+	if (goods->consume_1_item_id != 0 && player->count_item(goods->consume_1_item_id) < goods->consume_1_item_count * static_cast<int>(buy_count)) {
+		conn->send_empty_rsp_with_retcode<BuyGoodsRsp>(Retcode::RET_GOODS_MATERIAL_NOT_ENOUGH);
+		return;
+	}
+	if (goods->consume_2_item_id != 0 && player->count_item(goods->consume_2_item_id) < goods->consume_2_item_count * static_cast<int>(buy_count)) {
+		conn->send_empty_rsp_with_retcode<BuyGoodsRsp>(Retcode::RET_GOODS_MATERIAL_NOT_ENOUGH);
+		return;
+	}
+
+	std::vector<int> changed_guids;
+	std::vector<int> deleted_guids;
+	if (goods->consume_1_item_id != 0) {
+		player->consume_item(goods->consume_1_item_id, goods->consume_1_item_count * static_cast<int>(buy_count), &changed_guids, &deleted_guids);
+	}
+	if (goods->consume_2_item_id != 0) {
+		player->consume_item(goods->consume_2_item_id, goods->consume_2_item_count * static_cast<int>(buy_count), &changed_guids, &deleted_guids);
+	}
+	player->scoin -= scoin_cost;
+	player->hcoin -= hcoin_cost;
+
+	// grant the goods
+	YSPlayerItem *granted_item = player->grant_item(goods->result_item_id, goods->result_item_count * static_cast<int>(buy_count));
+	if (granted_item != NULL) {
+		changed_guids.push_back(granted_item->guid);
+	}
+	bought_num += static_cast<int>(buy_count);
+
+	player->send_store_item_changes(changed_guids, deleted_guids);
+	player->send_prop_notify({ PropType::PROP_PLAYER_SCOIN, PropType::PROP_PLAYER_HCOIN });
+
+	ItemAddHintNotify add_hint_notify;
+	ItemHint *add_hint = add_hint_notify.add_itemlist();
+	add_hint->set_itemid(goods->result_item_id);
+	add_hint->set_count(goods->result_item_count * static_cast<int>(buy_count));
+	add_hint->set_isnew(false);
+	pb_make_vector(add_hint_notify.mutable_position(), &player->current_location.pos);
+	add_hint_notify.set_ispositionvalid(false);
+	conn->send_packet(&add_hint_notify);
+
+	BuyGoodsRsp buygoodsrsp;
+	buygoodsrsp.set_retcode(Retcode::RET_SUCC);
+	buygoodsrsp.set_shoptype(buygoodsreq->shoptype());
+	ShopGoods *rsp_goods = buygoodsrsp.mutable_goods();
+	rsp_goods->CopyFrom(buygoodsreq->goods());
+	rsp_goods->set_boughtnum(static_cast<uint32_t>(bought_num));
+	buygoodsrsp.set_buycount(buy_count);
+	conn->send_packet(&buygoodsrsp);
+}
+
+void handle_UseItemReq(YSConnection *conn, const UseItemReq *useitemreq) {
+	YSPlayer *player = conn->player;
+	const int guid = static_cast<int>(useitemreq->guid());
+	const int count = static_cast<int>(useitemreq->count());
+
+	UseItemRsp useitemrsp;
+	useitemrsp.set_guid(useitemreq->guid());
+	useitemrsp.set_targetguid(useitemreq->targetguid());
+
+	const auto item_it = player->items.find(guid);
+	if (item_it == player->items.end()) {
+		useitemrsp.set_retcode(Retcode::RET_ITEM_NOT_EXIST);
+		conn->send_packet(&useitemrsp);
+		return;
+	}
+	YSPlayerItem *item = &item_it->second;
+	useitemrsp.set_itemid(item->item_id);
+
+	if (count <= 0) {
+		useitemrsp.set_retcode(Retcode::RET_ITEM_INVALID_USE_COUNT);
+		conn->send_packet(&useitemrsp);
+		return;
+	}
+	if (item->get_excel()->type != ItemType::ITEM_MATERIAL) {
+		useitemrsp.set_retcode(Retcode::RET_ITEM_NOT_USABLE);
+		conn->send_packet(&useitemrsp);
+		return;
+	}
+	if (item->material.count < count) {
+		useitemrsp.set_retcode(Retcode::RET_ITEM_COUNT_NOT_ENOUGH);
+		conn->send_packet(&useitemrsp);
+		return;
+	}
+
+	// future: apply the real effect of the item (food, potions, ...)
+	std::vector<int> changed_guids;
+	std::vector<int> deleted_guids;
+	item->material.count -= count;
+	if (item->material.count <= 0) {
+		deleted_guids.push_back(guid);
+		player->items.erase(guid);
+	} else {
+		changed_guids.push_back(guid);
+	}
+	player->send_store_item_changes(changed_guids, deleted_guids);
+
+	useitemrsp.set_retcode(Retcode::RET_SUCC);
+	conn->send_packet(&useitemrsp);
+}
+
+void handle_UnlockAvatarTalentReq(YSConnection *conn, const UnlockAvatarTalentReq *unlockavatartalentreq) {
+	const int avatar_guid = static_cast<int>(unlockavatartalentreq->avatarguid());
+	const int talent_id = static_cast<int>(unlockavatartalentreq->talentid());
+
+	UnlockAvatarTalentRsp rsp;
+	rsp.set_avatarguid(unlockavatartalentreq->avatarguid());
+	rsp.set_talentid(static_cast<uint32_t>(talent_id));
+
+	// the avatar must be owned by the player
+	YSAvatar *avatar = NULL;
+	try {
+		avatar = conn->player->get_avatar_by_guid(avatar_guid);
+	} catch (const std::out_of_range &) {
+	}
+	if (avatar == NULL) {
+		rsp.set_retcode(Retcode::RET_CAN_NOT_FIND_AVATAR);
+		conn->send_packet(&rsp);
+		return;
+	}
+	if (std::find(avatar->talent_ids.cbegin(), avatar->talent_ids.cend(), talent_id) != avatar->talent_ids.cend()) {
+		rsp.set_retcode(Retcode::RET_TALENT_ALREAY_UNLOCKED);
+		conn->send_packet(&rsp);
+		return;
+	}
+
+	const exceloutput::TalentSkillData *talent_skill = NULL;
+	const auto talent_it = exceloutput::talent_skill_datas.find(talent_id);
+	if (talent_it != exceloutput::talent_skill_datas.end()) {
+		talent_skill = &talent_it->second;
+	}
+	if (talent_skill == NULL) {
+		rsp.set_retcode(Retcode::RET_FAIL);
+		conn->send_packet(&rsp);
+		return;
+	}
+
+	// the talent must belong to a talent group of the avatar's skill depot
+	bool belongs_to_depot = false;
+	const auto depot_it = exceloutput::avatar_skill_depot_datas.find(avatar->skill_depot_id);
+	if (depot_it != exceloutput::avatar_skill_depot_datas.end()) {
+		for (int talent_group : depot_it->second.talent_groups) {
+			if (talent_group == talent_skill->talent_group_id) {
+				belongs_to_depot = true;
+			}
+		}
+	}
+	if (!belongs_to_depot) {
+		rsp.set_retcode(Retcode::RET_FAIL);
+		conn->send_packet(&rsp);
+		return;
+	}
+
+	// the talents of a group are unlocked in rank order
+	if (talent_skill->rank > 1) {
+		bool prev_unlocked = false;
+		for (const auto &it : exceloutput::talent_skill_datas) {
+			const exceloutput::TalentSkillData *prev_talent = &it.second;
+			if (prev_talent->talent_group_id != talent_skill->talent_group_id) continue;
+			if (prev_talent->rank != talent_skill->rank - 1) continue;
+			prev_unlocked = std::find(avatar->talent_ids.cbegin(), avatar->talent_ids.cend(), prev_talent->id) != avatar->talent_ids.cend();
+		}
+		if (!prev_unlocked) {
+			rsp.set_retcode(Retcode::RET_PREV_TALENT_NOT_UNLOCKED);
+			conn->send_packet(&rsp);
+			return;
+		}
+	}
+
+	// future: consume the talent upgrade materials and mora
+	avatar->talent_ids.push_back(talent_id);
+
+	AvatarUnlockTalentNotify notify;
+	notify.set_avatarguid(unlockavatartalentreq->avatarguid());
+	notify.set_entityid(static_cast<uint32_t>(avatar->avatar_entity_id));
+	notify.set_talentid(static_cast<uint32_t>(talent_id));
+	conn->send_packet(&notify);
+
+	rsp.set_retcode(Retcode::RET_SUCC);
+	conn->send_packet(&rsp);
+}
+
+void handle_SpringUseReq(YSConnection *conn, const SpringUseReq *springusereq) {
+	// a statue of the seven heals every avatar to full hp and revives the dead ones
+	for (auto &it : conn->player->avatars) {
+		YSAvatar *avatar = &it.second;
+		const bool was_dead = !avatar->alive;
+		avatar->alive = true;
+		avatar->current_hp = avatar->max_hp;
+		send_avatar_fight_prop_update(conn, avatar);
+		if (was_dead) {
+			send_avatar_life_state(conn, avatar, LifeState::LIFE_REVIVE, 0, PlayerDieType::PLAYER_DIE_NONE);
+		}
+	}
+
+	SpringUseRsp springuseresp;
+	springuseresp.set_retcode(Retcode::RET_SUCC);
+	springuseresp.set_guid(springusereq->guid());
+	conn->send_packet(&springuseresp);
+}
+
+void handle_SetPlayerNameReq(YSConnection *conn, const SetPlayerNameReq *setplayernamereq) {
+	SetPlayerNameRsp setplayernamersp;
+	const std::string &nickname = setplayernamereq->nickname();
+	if (nickname.empty() || nickname.size() > 32 || nickname.find_first_of("\r\n\t") != std::string::npos) {
+		setplayernamersp.set_retcode(Retcode::RET_NICKNAME_TOO_LONG);
+		conn->send_packet(&setplayernamersp);
+		return;
+	}
+
+	conn->player->nickname = nickname;
+	setplayernamersp.set_retcode(Retcode::RET_SUCC);
+	setplayernamersp.set_nickname(nickname);
+	conn->send_packet(&setplayernamersp);
+}
+
+void handle_SetOpenStateReq(YSConnection *conn, const SetOpenStateReq *setopenstatereq) {
+	const uint32_t key = setopenstatereq->key();
+	const uint32_t value = setopenstatereq->value();
+
+	conn->player->open_states[key] = value;
+
+	OpenStateChangeNotify openstatechangenotify;
+	openstatechangenotify.mutable_openstatemap()->insert({ key, value });
+	conn->send_packet(&openstatechangenotify);
+
+	SetOpenStateRsp setopenstatersp;
+	setopenstatersp.set_retcode(Retcode::RET_SUCC);
+	setopenstatersp.set_key(key);
+	setopenstatersp.set_value(value);
+	conn->send_packet(&setopenstatersp);
+}
+
+void handle_PlayerSetLanguageReq(YSConnection *conn, const PlayerSetLanguageReq *playersetlanguagereq) {
+	// future: store the language in the player data
+	conn->send_empty_rsp_with_retcode<PlayerSetLanguageRsp>(Retcode::RET_SUCC);
+}
+
+void handle_SetPlayerBornDataReq(YSConnection *conn, const SetPlayerBornDataReq *setplayerborndatareq) {
+	if (conn->player->has_born) {
+		conn->send_empty_rsp_with_retcode<SetPlayerBornDataRsp>(Retcode::RET_REPEAT_SET_PLAYER_BORN_DATA);
+		return;
+	}
+
+	const int avatar_id = static_cast<int>(setplayerborndatareq->avatarid());
+
+	YSAvatar *avatar = NULL;
+	try {
+		avatar = conn->player->get_avatar_by_avatar_id(avatar_id);
+	} catch (const std::out_of_range &) {
+	}
+	if (avatar == NULL) {
+		conn->send_empty_rsp_with_retcode<SetPlayerBornDataRsp>(Retcode::RET_CAN_NOT_FIND_AVATAR);
+		return;
+	}
+
+	conn->player->has_born = true;
+	conn->player->team_avatars.clear();
+	conn->player->team_avatars.push_back(avatar->avatar_guid);
+	conn->player->team_current_avatar_guid = avatar->avatar_guid;
+	if (!setplayerborndatareq->nickname().empty()) {
+		conn->player->nickname = setplayerborndatareq->nickname();
+	}
+
+	conn->send_empty_rsp_with_retcode<SetPlayerBornDataRsp>(Retcode::RET_SUCC);
+}
+
+void handle_GetOnlinePlayerListReq(YSConnection *conn, const GetOnlinePlayerListReq *getonlineplayerlistreq) {
+	GetOnlinePlayerListRsp getonlineplayerlistrsp;
+	getonlineplayerlistrsp.set_retcode(Retcode::RET_SUCC);
+
+	OnlinePlayerInfo *player_info = getonlineplayerlistrsp.add_playerinfolist();
+	player_info->set_uid(PLAYER_UID);
+	player_info->set_nickname(conn->player->nickname);
+	player_info->set_state(OnlinePlayerState::ONLINE_PLAYER_NONE);
+
+	conn->send_packet(&getonlineplayerlistrsp);
+}
+
+void handle_PlayerLogoutReq(YSConnection *conn, const PlayerLogoutReq *playerlogoutreq) {
+	// future: persist the player data here
+	conn->send_empty_rsp_with_retcode<PlayerLogoutRsp>(Retcode::RET_SUCC);
 }
 
 void handle_ChangeGameTimeReq(YSConnection *conn, const ChangeGameTimeReq *changehametimereq) {
@@ -1939,18 +2666,39 @@ void game_server_main() {
 					HANDLE_RSP(EnterSceneDoneReq, EnterSceneDoneRsp)
 					HANDLE_RSP(PlayerSetPauseReq, PlayerSetPauseRsp)
 					HANDLE_RSP(SceneTransToPointReq, SceneTransToPointRsp)
-						HANDLE(SceneEntityMoveReq)
-						HANDLE(EvtBeingHitNotify)
-						HANDLE_RSP(ChangeAvatarReq, ChangeAvatarRsp)
-						HANDLE_RSP(GetAllMailReq, GetAllMailRsp)
-						HANDLE_RSP(GetMailItemReq, GetMailItemRsp)
-						HANDLE_RSP(WorldPlayerReviveReq, WorldPlayerReviveRsp)
-						HANDLE_RSP(GetShopReq, GetShopRsp)
+					HANDLE(SceneEntityMoveReq)
+					HANDLE_RSP(SceneEntitiesMovesReq, SceneEntitiesMovesRsp)
+					HANDLE_RSP(SceneAvatarStaminaStepReq, SceneAvatarStaminaStepRsp)
+					HANDLE_RSP(EntityForceSyncReq, EntityForceSyncRsp)
+					HANDLE_RSP(SceneEntityDrownReq, SceneEntityDrownRsp)
+					HANDLE(EvtBeingHitNotify)
+					HANDLE_RSP(SeeMonsterReq, SeeMonsterRsp)
+					HANDLE_RSP(ChangeAvatarReq, ChangeAvatarRsp)
+					HANDLE_RSP(AvatarDieAnimationEndReq, AvatarDieAnimationEndRsp)
+					HANDLE_RSP(GetAllMailReq, GetAllMailRsp)
+					HANDLE_RSP(GetMailItemReq, GetMailItemRsp)
+					HANDLE_RSP(DelMailReq, DelMailRsp)
+					HANDLE_RSP(WorldPlayerReviveReq, WorldPlayerReviveRsp)
+					HANDLE_RSP(GetShopReq, GetShopRsp)
 					HANDLE_RSP(WearEquipReq, WearEquipRsp)
 					HANDLE_RSP(TakeoffEquipReq, TakeoffEquipRsp)
 					HANDLE_RSP(SetUpAvatarTeamReq, SetUpAvatarTeamRsp)
 					HANDLE_RSP(SceneGetAreaExplorePercentReq, SceneGetAreaExplorePercentRsp)
+					HANDLE_RSP(GadgetInteractReq, GadgetInteractRsp)
 					HANDLE_RSP(BuyGoodsReq, BuyGoodsRsp)
+					HANDLE_RSP(UseItemReq, UseItemRsp)
+					HANDLE_RSP(UnlockAvatarTalentReq, UnlockAvatarTalentRsp)
+					HANDLE_RSP(SpringUseReq, SpringUseRsp)
+					HANDLE_RSP(SetPlayerNameReq, SetPlayerNameRsp)
+					HANDLE_RSP(SetOpenStateReq, SetOpenStateRsp)
+					HANDLE_RSP(PlayerSetLanguageReq, PlayerSetLanguageRsp)
+					HANDLE_RSP(SetPlayerBornDataReq, SetPlayerBornDataRsp)
+					HANDLE_RSP(GetOnlinePlayerListReq, GetOnlinePlayerListRsp)
+					HANDLE_RSP(PlayerLogoutReq, PlayerLogoutRsp)
+					HANDLE_RSP(EnterWorldAreaReq, EnterWorldAreaRsp)
+					HANDLE_RSP(SetSceneWeatherAreaReq, SetSceneWeatherAreaRsp)
+					HANDLE_RSP(GetCompoundDataReq, GetCompoundDataRsp)
+					HANDLE_RSP(ChooseCurAvatarTeamReq, ChooseCurAvatarTeamRsp)
 					HANDLE(ClientScriptEventNotify)
 					HANDLE_RSP(ChangeGameTimeReq, ChangeGameTimeRsp)
 					HANDLE_RSP(PersonalSceneJumpReq, PersonalSceneJumpRsp)
@@ -1959,6 +2707,7 @@ void game_server_main() {
 					HANDLE_RSP(PlayerQuitDungeonReq, PlayerQuitDungeonRsp)
 				}
 #undef HANDLE
+#undef HANDLE_RSP
 
 				delete body;
 				break;
@@ -2194,13 +2943,131 @@ void cmd_switchelement(YSConnection *target, std::string label, std::vector<std:
 void cmd_pos(YSConnection *target, std::string label, std::vector<std::string> args) {
 	const char *state;
 	switch (target->player->current_scene_load_state) {
-		case SceneLoadState::DONE: state = "done";
-		case SceneLoadState::LOADING_NEW_SCENE: state = "loading new scene";
-		case SceneLoadState::LOADING_SAME_SCENE: state = "loading same scene";
+		case SceneLoadState::DONE: state = "done"; break;
+		case SceneLoadState::LOADING_NEW_SCENE: state = "loading new scene"; break;
+		case SceneLoadState::LOADING_SAME_SCENE: state = "loading same scene"; break;
 	}
 	soggy_log("sceneid=%d (%s)", target->player->current_location.sceneid, state);
 	soggy_log("pos x=%.3f y=%.3f z=%.3f", target->player->current_location.pos.x, target->player->current_location.pos.y, target->player->current_location.pos.z);
 	soggy_log("rot x=%.3f y=%.3f z=%.3f", target->player->current_location.rot.x, target->player->current_location.rot.y, target->player->current_location.rot.z);
+}
+
+// spawn a monster at the position of the player
+void cmd_monster(YSConnection *target, std::string label, std::vector<std::string> args) {
+	if (args.size() < 1) {
+		soggy_log("usage: %s <monster_id> [<level>]", label.c_str());
+		return;
+	}
+	int monster_id;
+	std::optional<int> level_opt;
+	try {
+		parse_args(args, &monster_id, &level_opt);
+	} catch (std::exception &) {
+		soggy_log("%s: failed to parse arguments", label.c_str());
+		return;
+	}
+	const int level = level_opt.has_value() ? level_opt.value() : 1;
+
+	const auto excel_it = exceloutput::monster_datas.find(monster_id);
+	if (excel_it == exceloutput::monster_datas.end()) {
+		soggy_log("%s: no such monster %d", label.c_str(), monster_id);
+		return;
+	}
+
+	YSPlayer *player = target->player;
+	if (player->current_scene_load_state != SceneLoadState::DONE) {
+		soggy_log("%s: the scene must be done loading", label.c_str());
+		return;
+	}
+
+	YSRuntimeEntity *entity = player->scene_spawn_monster(monster_id);
+	entity->pos = player->current_location.pos;
+	entity->rot = player->current_location.rot;
+	entity->monster()->set_level(level);
+	player->scene_flush_entities();
+
+	soggy_log("spawned monster %d (level %d) at %d", monster_id, level, entity->runtime_entity_id);
+}
+
+// spawn a gadget at the position of the player
+void cmd_gadget(YSConnection *target, std::string label, std::vector<std::string> args) {
+	if (args.size() < 1) {
+		soggy_log("usage: %s <gadget_id>", label.c_str());
+		return;
+	}
+	int gadget_id;
+	try {
+		parse_args(args, &gadget_id);
+	} catch (std::exception &) {
+		soggy_log("%s: failed to parse arguments", label.c_str());
+		return;
+	}
+
+	const auto excel_it = exceloutput::gadget_datas.find(gadget_id);
+	if (excel_it == exceloutput::gadget_datas.end()) {
+		soggy_log("%s: no such gadget %d", label.c_str(), gadget_id);
+		return;
+	}
+
+	YSPlayer *player = target->player;
+	if (player->current_scene_load_state != SceneLoadState::DONE) {
+		soggy_log("%s: the scene must be done loading", label.c_str());
+		return;
+	}
+
+	YSRuntimeEntity *entity = player->scene_spawn_gadget(gadget_id);
+	entity->pos = player->current_location.pos;
+	entity->rot = player->current_location.rot;
+	player->scene_flush_entities();
+
+	soggy_log("spawned gadget %d at %d", gadget_id, entity->runtime_entity_id);
+}
+
+// give items to the player
+void cmd_give(YSConnection *target, std::string label, std::vector<std::string> args) {
+	if (args.size() < 1) {
+		soggy_log("usage: %s <item_id> [<count>]", label.c_str());
+		return;
+	}
+	int item_id;
+	std::optional<int> count_opt;
+	try {
+		parse_args(args, &item_id, &count_opt);
+	} catch (std::exception &) {
+		soggy_log("%s: failed to parse arguments", label.c_str());
+		return;
+	}
+	const int count = count_opt.has_value() ? count_opt.value() : 1;
+
+	const auto excel_it = exceloutput::item_datas.find(item_id);
+	if (excel_it == exceloutput::item_datas.end()) {
+		soggy_log("%s: no such item %d", label.c_str(), item_id);
+		return;
+	}
+
+	YSPlayerItem *item = target->player->grant_item(item_id, count);
+	if (item == NULL) {
+		soggy_log("%s: failed to grant item %d", label.c_str(), item_id);
+		return;
+	}
+
+	target->player->send_store_item_changes({ item->guid }, {});
+	soggy_log("granted %d x%d (guid %d)", item_id, count, item->guid);
+}
+
+// heal every avatar (like a statue of the seven)
+void cmd_heal(YSConnection *target, std::string label, std::vector<std::string> args) {
+	for (auto &it : target->player->avatars) {
+		YSAvatar *avatar = &it.second;
+		const bool was_dead = !avatar->alive;
+		avatar->alive = true;
+		avatar->current_hp = avatar->max_hp;
+		send_avatar_fight_prop_update(target, avatar);
+		if (was_dead) {
+			send_avatar_life_state(target, avatar, LifeState::LIFE_REVIVE, 0, PlayerDieType::PLAYER_DIE_NONE);
+		}
+	}
+	soggy_log("healed every avatar");
 }
 
 // todo commands:
@@ -2284,6 +3151,10 @@ void interactive_main() {
 	rlcmd_add_with_target("pos", cmd_pos);
 	rlcmd_add_with_target("warp", cmd_warp);
 	rlcmd_add_with_target("scene", cmd_scene);
+	rlcmd_add_with_target("monster", cmd_monster);
+	rlcmd_add_with_target("gadget", cmd_gadget);
+	rlcmd_add_with_target("give", cmd_give);
+	rlcmd_add_with_target("heal", cmd_heal);
 
 	soggy_rx.install_window_change_handler();
 
