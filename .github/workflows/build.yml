@@ -13,37 +13,47 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build Windows exe from Linux
-    runs-on: ubuntu-latest
+  build-windows:
+    name: Build Windows exe with gcc (MSYS2 UCRT64)
+    runs-on: windows-latest
     timeout-minutes: 90
 
     steps:
       - name: Check out source
         uses: actions/checkout@v7
 
-      - name: Set up MSYS2 MinGW64
+      # gcc toolchain (mingw-w64 gcc) + the libraries soggy needs.
+      # MSYS2 must run on a windows runner, which is why this job is not on ubuntu.
+      - name: Set up gcc toolchain
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           cache: true
           install: >-
-            mingw-w64-x86_64-toolchain
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-protobuf
-            mingw-w64-x86_64-abseil-cpp
-            mingw-w64-x86_64-lua
-            mingw-w64-x86_64-ccache
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-protobuf
+            mingw-w64-ucrt-x86_64-abseil-cpp
+            mingw-w64-ucrt-x86_64-lua
+            mingw-w64-ucrt-x86_64-ccache
+
+      - name: Show compiler versions
+        shell: msys2 {0}
+        run: |
+          gcc --version
+          g++ --version
+          cmake --version
+          protoc --version
 
       - name: Cache compiler outputs
         uses: actions/cache@v4
         with:
           path: .ccache
-          key: linux-mingw64-ccache-${{ github.sha }}
+          key: windows-ucrt64-ccache-${{ github.sha }}
           restore-keys: |
-            linux-mingw64-ccache-
+            windows-ucrt64-ccache-
 
       - name: Configure CMake
         shell: msys2 {0}
@@ -52,10 +62,10 @@ jobs:
           ccache --zero-stats
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=gcc \
+            -DCMAKE_CXX_COMPILER=g++ \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_SYSTEM_NAME=Windows \
-            -DCMAKE_SYSTEM_PROCESSOR=x86_64
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
       - name: Build
         shell: msys2 {0}
@@ -81,11 +91,12 @@ jobs:
               cp "$dll" "dist/$name"
               copied["$name"]=1
               pending+=("$dll")
-            done < <(ldd "$current" | awk '$3 ~ /^\/mingw64\/bin\/.*\.dll$/ {print $3}')
+            done < <(ldd "$current" | awk '$3 ~ /^\/ucrt64\/bin\/.*\.dll$/ {print $3}')
           done
           cp build/soggy.exe dist/
           test -f dist/soggy.exe
           ls -lh dist
+
       - name: Upload executable
         if: success()
         uses: actions/upload-artifact@v7
