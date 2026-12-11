@@ -219,7 +219,7 @@ static bool error = false;
 template <typename T>
 void load_excel(const char *filename, std::unordered_map<int, T> *map, const char *key_column, void (*proc)(T *data, const Excel *excel)) {
 	if (!std::filesystem::exists(filename)) {
-		soggy_log(std::format("error!!!: {} does not exist", filename));
+		soggy_log("%s", std::format("error!!!: {} does not exist", filename).c_str());
 		error = true;
 		return;
 	}

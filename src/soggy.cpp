@@ -237,8 +237,8 @@ int make_entity_id(RuntimeIDCategory cat, int peer_id, int sequence) {
 }
 
 int get_next_runtime_entity_id(RuntimeIDCategory cat) {
-	// C++20 concept check
 	static_assert(std::is_enum_v<RuntimeIDCategory>, "RuntimeIDCategory must be an enum");
+	static std::atomic_int seq[21];
 	assert(is_valid_runtime_id_category(cat));
 	return make_entity_id(cat, PLAYER_PEER_ID, ++seq[cat]);
 }
@@ -1175,7 +1175,7 @@ bool YSPlayer::consume_item(int item_id, int count, std::vector<int> *changed_gu
 	}
 	int remaining = count;
 	for (auto it = this->items.begin(); it != this->items.end();) {
-		YSPlayerItem *item = &it.second;
+		YSPlayerItem *item = &it->second;
 		// only stackable materials can be consumed by count
 		if (item->item_id != item_id || item->get_excel()->type != ItemType::ITEM_MATERIAL) {
 			++it;
@@ -2667,7 +2667,7 @@ void game_server_main() {
 					HANDLE_RSP(PlayerSetPauseReq, PlayerSetPauseRsp)
 					HANDLE_RSP(SceneTransToPointReq, SceneTransToPointRsp)
 					HANDLE(SceneEntityMoveReq)
-					HANDLE_RSP(SceneEntitiesMovesReq, SceneEntitiesMovesRsp)
+					HANDLE(SceneEntitiesMovesReq)
 					HANDLE_RSP(SceneAvatarStaminaStepReq, SceneAvatarStaminaStepRsp)
 					HANDLE_RSP(EntityForceSyncReq, EntityForceSyncRsp)
 					HANDLE_RSP(SceneEntityDrownReq, SceneEntityDrownRsp)

@@ -34,7 +34,7 @@ void do_query_region_list(const httplib::Request &req, httplib::Response &rsp) {
 
 	writer.StartObject();
 	writer.Key("retcode"); writer.Int(0);
-	writer.Key("clientCustomConfig"); writer.String(std::format("{{"sdkenv":"2","visitor":false,"devicelist":null}}").c_str());
+	writer.Key("clientCustomConfig"); writer.String(R"({"sdkenv":"2","visitor":false,"devicelist":null})");
 	// ^ these are ALL of keys it checks for in clientCustomConfig
 	// "sdkenv" MUST be >= 2
 	// "devicelist" seems completely unused?
